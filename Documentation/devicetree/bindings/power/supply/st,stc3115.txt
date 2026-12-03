@@ -1,0 +1,76 @@
+STMicroelectronics STC3115 battery fuel gauge
+
+The STC3115 is a fuel gauge for single-cell Li-ion batteries. It combines a
+coulomb counter with a voltage-mode (OCV based) gas gauge and keeps 16 bytes
+of battery-backed RAM that the driver uses to carry the state of charge over
+a reboot.
+
+Required properties:
+- compatible: must be "st,stc3115"
+- reg: I2C address, normally 0x70
+
+Optional properties:
+- interrupts: the ALM (alarm) output, asserted low on a low state of charge
+  or low battery voltage alarm
+- monitored-battery: phandle to a "simple-battery" node, see battery.txt.
+  These properties of the battery node are used:
+    charge-full-design-microamp-hours: nominal capacity (Cnom)
+    voltage-min-design-microvolt: application cut-off voltage; the reported
+      capacity fades to 0 % over the last 200 mV above it (default 3350 mV)
+- shunt-resistor-micro-ohms: current sense resistor (default 10000)
+- st,cc-config: raw CC_CNF register value (coulomb counter gain) from the
+  battery characterisation. When absent it is computed from the sense
+  resistor and the nominal capacity as Rsense[mOhm] * Cnom[mAh] / 49.556.
+- st,vm-config: raw VM_CNF register value (voltage mode gain, i.e. the
+  battery impedance scaled by Cnom) from the battery characterisation
+  (default 321)
+- st,ocv-offsets: 16 signed bytes (/bits/ 8) written to the OCV adjustment
+  table (registers 0x30-0x3f), from the battery characterisation. Used for
+  STC3115 cut 2.x parts (chip ID 0x14). When absent the chip's default OCV
+  curve is kept unchanged (all offsets 0).
+- st,ocv-offsets-cut1: as st,ocv-offsets, for STC3115 cut 1.x parts (chip
+  ID 0x13). Defaults to st,ocv-offsets.
+- st,capacity-derating: 7 cells, capacity derating in 0.1 % units at 60, 40,
+  25, 10, 0, -10 and -20 degrees C, used to compensate the state of charge
+  for temperature (default: all 0)
+- st,alarm-capacity-percent: low state of charge alarm level, in %
+  (default: chip default)
+- st,alarm-voltage-microvolt: low battery voltage alarm level
+  (default: chip default)
+- st,relax-current-microamp: current threshold below which the gauge
+  considers the battery relaxed and may switch to voltage mode; should be
+  below C/20 (default: chip default)
+- st,voltage-mode: boolean, run the gauge in voltage mode only instead of
+  mixed (coulomb counter + voltage) mode. No current is reported in voltage
+  mode.
+- st,adaptive: boolean, enable the adaptive algorithm that corrects the CC
+  and VM gains (and the reported full charge capacity) from the drift
+  measured by the chip at each voltage mode to coulomb counter transition
+
+Example:
+
+	bat: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4000000>;
+		voltage-min-design-microvolt = <3350000>;
+	};
+
+	i2c {
+		fuel-gauge@70 {
+			compatible = "st,stc3115";
+			reg = <0x70>;
+			interrupt-parent = <&gpio>;
+			interrupts = <95 IRQ_TYPE_EDGE_FALLING>;
+			monitored-battery = <&bat>;
+			shunt-resistor-micro-ohms = <10000>;
+			st,cc-config = <870>;
+			st,vm-config = <422>;
+			st,relax-current-microamp = <150000>;
+			st,alarm-capacity-percent = <1>;
+			st,alarm-voltage-microvolt = <3400000>;
+			st,adaptive;
+			st,capacity-derating = <0 0 0 10 20 50 80>;
+			st,ocv-offsets = /bits/ 8 <0 2 66 21 (-18) 10 (-1) 1
+						   1 (-1) 2 (-2) (-6) (-6) (-19) (-25)>;
+		};
+	};
