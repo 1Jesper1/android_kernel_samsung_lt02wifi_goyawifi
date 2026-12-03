@@ -216,17 +216,21 @@
 		pinctrl-0 = <&i2c_sensor_pins &sensor_pins>;
 		status = "okay";
 
-		accelerometer@10 {
-			compatible = "bosch,bmc150_accel";
-			reg = <0x10>;
+		/* Addresses for board rev 0.3 and later; earlier boards use 0x10/0x12 */
+		accelerometer@11 {
+			compatible = "bosch,bma255";
+			reg = <0x11>;
 			interrupt-parent = <&gpio>;
 			interrupts = <10 IRQ_TYPE_EDGE_RISING>;
-			/* TODO(lt02): verify orientation on hardware */
+			/* Vendor placement P6, in the frame the sensors HAL expects */
+			mount-matrix = "0", "-1", "0",
+				       "-1", "0", "0",
+				       "0", "0", "-1";
 		};
 
-		magnetometer@12 {
+		magnetometer@13 {
 			compatible = "bosch,bmc150_magn";
-			reg = <0x12>;
+			reg = <0x13>;
 		};
 
 		/* TODO(lt02): GP2AP030A00F has no 4.19 driver (gp2ap020a00f differs) */
