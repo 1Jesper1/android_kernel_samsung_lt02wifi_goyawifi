@@ -27,6 +27,14 @@
 
 #define MMUv2_MAX_STLB_ENTRIES		1024
 
+/*
+ * GC1000 (PXA988) caches MTLB entries and the FLUSH bit in
+ * MMUv2_CONFIGURATION does not refresh them: an MTLB entry written after
+ * the MMU is enabled stays "slave not present" until a GPU reset. Fill the
+ * MTLB once at init (as galcore does) and limit the VA space to match.
+ */
+#define MMUv2_PREALLOC_STLBS		256	/* 256 x 4 MiB = 1 GiB VA */
+
 struct etnaviv_iommuv2_domain {
 	struct etnaviv_iommu_domain base;
 	/* P(age) T(able) A(rray) */
@@ -119,7 +127,7 @@ static size_t etnaviv_iommuv2_unmap(struct etnaviv_iommu_domain *domain,
 
 static int etnaviv_iommuv2_init(struct etnaviv_iommuv2_domain *etnaviv_domain)
 {
-	int ret;
+	int ret, i;
 
 	/* allocate scratch page */
 	etnaviv_domain->base.bad_page_cpu =
@@ -153,9 +161,21 @@ static int etnaviv_iommuv2_init(struct etnaviv_iommuv2_domain *etnaviv_domain)
 	memset32(etnaviv_domain->mtlb_cpu, MMUv2_PTE_EXCEPTION,
 		 MMUv2_MAX_STLB_ENTRIES);
 
+	for (i = 0; i < MMUv2_PREALLOC_STLBS; i++) {
+		ret = etnaviv_iommuv2_ensure_stlb(etnaviv_domain, i);
+		if (ret)
+			goto fail_mem;
+	}
+
 	return 0;
 
 fail_mem:
+	for (i = 0; i < MMUv2_PREALLOC_STLBS; i++)
+		if (etnaviv_domain->stlb_cpu[i])
+			dma_free_wc(etnaviv_domain->base.dev, SZ_4K,
+				    etnaviv_domain->stlb_cpu[i],
+				    etnaviv_domain->stlb_dma[i]);
+
 	if (etnaviv_domain->base.bad_page_cpu)
 		dma_free_wc(etnaviv_domain->base.dev, SZ_4K,
 			    etnaviv_domain->base.bad_page_cpu,
@@ -321,7 +341,7 @@ etnaviv_iommuv2_domain_alloc(struct etnaviv_gpu *gpu)
 
 	domain->dev = gpu->dev;
 	domain->base = 0;
-	domain->size = (u64)SZ_1G * 4;
+	domain->size = (u64)MMUv2_PREALLOC_STLBS * SZ_4M;
 	domain->ops = &etnaviv_iommuv2_ops;
 
 	ret = etnaviv_iommuv2_init(etnaviv_domain);
