@@ -816,7 +816,6 @@ static int z_erofs_vle_unzip(struct super_block *sb,
 
 	struct z_erofs_pagevec_ctor ctor;
 	unsigned int nr_pages;
-	unsigned int sparsemem_pages = 0;
 	struct page *pages_onstack[Z_EROFS_VLE_VMAP_ONSTACK_PAGES];
 	struct page **pages, **compressed_pages, *page;
 	unsigned i, llen;
@@ -893,8 +892,6 @@ repeat:
 		}
 		pages[pagenr] = page;
 	}
-	sparsemem_pages = i;
-
 	z_erofs_pagevec_ctor_exit(&ctor, true);
 
 	overlapped = false;
@@ -931,7 +928,6 @@ repeat:
 				z_erofs_onlinepage_endio(pages[pagenr]);
 				err = -EIO;
 			}
-			++sparsemem_pages;
 			pages[pagenr] = page;
 
 			overlapped = true;
@@ -963,17 +959,24 @@ repeat:
 	if (err != -ENOTSUPP)
 		goto out;
 
-	if (sparsemem_pages >= nr_pages)
-		goto skip_allocpage;
-
+	/*
+	 * Fill every hole before vmap().  Don't trust a page count here:
+	 * work->vcnt also counts the staging pages that only served as
+	 * pagevec storage (dropped above), so a count-based shortcut can leave
+	 * NULL entries for extents spanning more than the inline pagevecs,
+	 * making vmap() WARN (mm/vmalloc.c) and fail the whole cluster.
+	 */
 	for (i = 0; i < nr_pages; ++i) {
 		if (pages[i] != NULL)
 			continue;
 
 		pages[i] = __stagingpage_alloc(page_pool, GFP_NOFS);
+		if (unlikely(pages[i] == NULL)) {
+			err = -ENOMEM;
+			goto out;
+		}
 	}
 
-skip_allocpage:
 	vout = erofs_vmap(pages, nr_pages);
 	if (!vout) {
 		err = -ENOMEM;
