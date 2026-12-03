@@ -245,7 +245,20 @@ struct smb347_charger {
 	int			battery_capacity;
 	struct notifier_block	psy_nb;
 	struct work_struct	limit_work;
+
+	bool			temp_blocked;
+	struct delayed_work	temp_work;
 };
+
+/*
+ * Battery temperature window in 0.1 C, used when the charger's own thermistor
+ * monitor is disabled. Charging stops outside STOP and resumes inside RESUME.
+ */
+#define SMB347_TEMP_STOP_HIGH		450
+#define SMB347_TEMP_RESUME_HIGH		420
+#define SMB347_TEMP_STOP_LOW		0
+#define SMB347_TEMP_RESUME_LOW		20
+#define SMB347_TEMP_POLL_MS		10000
 
 enum smb_charger_chipid {
 	SMB345,
@@ -485,7 +498,7 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	bool limited;
 
 	mutex_lock(&smb->lock);
-	limited = smb->charge_limited;
+	limited = smb->charge_limited || smb->temp_blocked;
 	mutex_unlock(&smb->lock);
 
 	if (smb347_is_ps_online(smb) && !limited) {
@@ -1073,6 +1086,65 @@ static int smb347_limit_init(struct smb347_charger *smb)
 
 	return devm_add_action_or_reset(smb->dev, smb347_limit_cleanup, smb) ?:
 	       power_supply_reg_notifier(&smb->psy_nb);
+}
+
+/*
+ * Stop charging while the battery is too hot or too cold, as reported by the
+ * fuel gauge. A failed reading keeps the previous state.
+ */
+static void smb347_temp_work(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(to_delayed_work(work),
+						  struct smb347_charger,
+						  temp_work);
+	union power_supply_propval val;
+	struct power_supply *psy;
+	bool blocked, changed;
+	int ret = -ENODEV;
+
+	psy = power_supply_get_by_name("battery");
+	if (psy) {
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP,
+						&val);
+		power_supply_put(psy);
+	}
+
+	if (ret) {
+		dev_warn_ratelimited(smb->dev,
+				     "no battery temperature: %d\n", ret);
+		goto out;
+	}
+
+	mutex_lock(&smb->lock);
+	blocked = smb->temp_blocked;
+	if (val.intval >= SMB347_TEMP_STOP_HIGH ||
+	    val.intval <= SMB347_TEMP_STOP_LOW)
+		blocked = true;
+	else if (val.intval <= SMB347_TEMP_RESUME_HIGH &&
+		 val.intval >= SMB347_TEMP_RESUME_LOW)
+		blocked = false;
+	changed = blocked != smb->temp_blocked;
+	smb->temp_blocked = blocked;
+	mutex_unlock(&smb->lock);
+
+	if (changed) {
+		dev_warn(smb->dev, "battery %d.%d C: charging %s\n",
+			 val.intval / 10, abs(val.intval % 10),
+			 blocked ? "paused" : "resumed");
+		smb347_start_stop_charging(smb);
+		smb347_supplies_changed(smb);
+	}
+
+out:
+	queue_delayed_work(system_wq, &smb->temp_work,
+			   msecs_to_jiffies(SMB347_TEMP_POLL_MS));
+}
+
+static void smb347_temp_cleanup(void *data)
+{
+	struct smb347_charger *smb = data;
+
+	cancel_delayed_work_sync(&smb->temp_work);
 }
 
 static void smb347_extcon_work(struct work_struct *work)
@@ -1689,6 +1761,14 @@ static int smb347_probe(struct i2c_client *client,
 		} else {
 			smb347_irq_enable(smb);
 		}
+	}
+
+	if (smb->disable_therm_monitor) {
+		INIT_DELAYED_WORK(&smb->temp_work, smb347_temp_work);
+		ret = devm_add_action_or_reset(dev, smb347_temp_cleanup, smb);
+		if (ret)
+			return ret;
+		queue_delayed_work(system_wq, &smb->temp_work, 0);
 	}
 
 	/* Apply the input mode for a cable that is already attached. */
