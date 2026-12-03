@@ -1,0 +1,106 @@
+Summit Microelectronics SMB345, SMB347 and SMB358 battery chargers
+
+Required properties:
+- compatible: one of
+	"summit,smb345"
+	"summit,smb347"
+	"summit,smb358"
+- reg: I2C slave address of the charger.
+- At least one of "summit,enable-usb-charging", "summit,enable-mains-charging"
+  or "summit,enable-otg-charging".
+
+Optional properties:
+- interrupts: interrupt specifier of the charger STAT/interrupt line.
+- monitored-battery: phandle to a "simple-battery" node (see battery.txt).
+  The following battery properties are used to program the charger:
+	precharge-current-microamp
+	charge-term-current-microamp
+	constant_charge_current_max_microamp
+	constant_charge_voltage_max_microvolt
+- summit,enable-usb-charging: enable charging through the USB input.
+- summit,enable-otg-charging: provide power for USB OTG (hardware Auto-OTG).
+- summit,enable-mains-charging: enable charging through the AC/DC input.
+- summit,enable-charge-control: how charging is enabled, one of
+	<SMB3XX_CHG_ENABLE_SW>			software (I2C interface), default
+	<SMB3XX_CHG_ENABLE_PIN_ACTIVE_LOW>	EN pin control, active low
+	<SMB3XX_CHG_ENABLE_PIN_ACTIVE_HIGH>	EN pin control, active high
+  The constants are defined in <dt-bindings/power/summit,smb347-charger.h>.
+- summit,fast-voltage-threshold-microvolt: battery voltage threshold for the
+  transition from pre-charge to fast charge, 2400000 to 3000000.
+- summit,mains-current-limit-microamp: maximum input current drawn from the
+  AC/DC input.
+- summit,usb-current-limit-microamp: maximum input current drawn from the USB
+  input in high-current mode.
+- summit,charge-current-compensation-microamp: charge current used when the
+  battery temperature hits a soft limit.
+- summit,chip-temperature-threshold-celsius: die temperature at which thermal
+  regulation starts, one of 100, 110, 120, 130.
+- summit,soft-compensation-method: soft temperature limit compensation, one of
+	<SMB3XX_SOFT_TEMP_COMPENSATE_NONE>
+	<SMB3XX_SOFT_TEMP_COMPENSATE_CURRENT>
+	<SMB3XX_SOFT_TEMP_COMPENSATE_VOLTAGE>
+
+Optional properties not present in the mainline binding:
+- extcon: phandle to an extcon device (USB MUIC/PHY) that reports
+  EXTCON_CHG_USB_DCP for dedicated chargers. When present, the driver
+  switches the USB input to register control and selects high-current mode
+  for a dedicated charger and USB5 (500 mA) mode for anything else.
+- summit,disable-thermistor-monitor: disable the battery thermistor monitor,
+  for boards whose battery NTC is not connected to the charger THERM pin.
+  Temperature limits are then not programmed.
+- summit,charge-end-threshold-percent: battery capacity at which charging is
+  paused (battery charge limit), 0 to 100. Default 100 (no limit).
+- summit,charge-start-threshold-percent: battery capacity below which paused
+  charging resumes, 0 to 100. Default: the end threshold.
+  The charge limit follows the capacity of the battery-type power supply
+  (fuel gauge) and needs <SMB3XX_CHG_ENABLE_SW>. Both thresholds can be
+  changed at runtime through the charge_control_start_threshold and
+  charge_control_end_threshold power supply properties.
+
+Valid current values:
+- SMB347:
+	summit,{mains,usb}-current-limit-microamp: 300000, 500000, 700000,
+		900000, 1200000, 1500000, 1800000, 2000000, 2200000, 2500000
+	summit,charge-current-compensation-microamp: 250000, 700000, 900000,
+		1200000
+- SMB345:
+	summit,{mains,usb}-current-limit-microamp: 300000, 500000, 700000,
+		1000000, 1500000, 1800000, 2000000
+	summit,charge-current-compensation-microamp: 200000, 450000, 600000,
+		900000
+- SMB358:
+	summit,{mains,usb}-current-limit-microamp: 300000, 500000, 700000,
+		1000000, 1200000, 1500000, 1800000, 2000000
+	summit,charge-current-compensation-microamp: 200000, 450000, 600000,
+		900000
+  The SMB358 has a single charger input. Its presence is reported in the
+  same status bit as the SMB347 USB input, so it is described with
+  "summit,enable-usb-charging" only. It has a single input current limit, which
+  is programmed by "summit,usb-current-limit-microamp" (or by
+  "summit,mains-current-limit-microamp" if only that one is given).
+
+Properties that are not given leave the factory programmed (NVM) default in
+place.
+
+Example:
+
+	#include <dt-bindings/power/summit,smb347-charger.h>
+
+	battery: battery-cell {
+		compatible = "simple-battery";
+		constant_charge_current_max_microamp = <1800000>;
+	};
+
+	&i2c1 {
+		charger@7f {
+			compatible = "summit,smb347";
+			reg = <0x7f>;
+			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_PIN_ACTIVE_HIGH>;
+			summit,chip-temperature-threshold-celsius = <110>;
+			summit,mains-current-limit-microamp = <2000000>;
+			summit,usb-current-limit-microamp = <500000>;
+			summit,enable-usb-charging;
+			summit,enable-mains-charging;
+			monitored-battery = <&battery>;
+		};
+	};
