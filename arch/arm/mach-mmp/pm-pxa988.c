@@ -271,30 +271,6 @@ static void core_enter_coherency(void)
 	: "=&r" (v) : : "cc");
 }
 
-static void core_exit_coherency(void)
-{
-	unsigned int v;
-
-	asm volatile(
-	"	mrc	p15, 0, %0, c1, c0, 1\n"
-	"	bic	%0, %0, #(1 << 6)\n"
-	"	mcr	p15, 0, %0, c1, c0, 1\n"
-	"	isb\n"
-	: "=&r" (v) : : "cc");
-}
-
-static void disable_l1_dcache(void)
-{
-	unsigned int v;
-
-	asm volatile(
-	"	mrc	p15, 0, %0, c1, c0, 0\n"
-	"	bic	%0, %0, #(1 << 2)\n"
-	"	mcr	p15, 0, %0, c1, c0, 0\n"
-	"	isb\n"
-	: "=&r" (v) : : "cc");
-}
-
 static void enable_l1_dcache(void)
 {
 	unsigned int v;
@@ -336,8 +312,12 @@ static int pxa988_lowpower_finish(unsigned long param)
 	enum pxa988_lpm_state state = (enum pxa988_lpm_state)param;
 
 	flush_cache_all();
-	disable_l1_dcache();
-	core_exit_coherency();
+	/*
+	 * Turn the D-cache off before the last L1 clean and leave SMP in one
+	 * sequence: lines dirtied between a flush and the disable are lost
+	 * when the core powers down.
+	 */
+	v7_exit_coherency_flush(louis);
 
 	if (scu_base)
 		scu_power_mode(scu_base, SCU_PM_POWEROFF);

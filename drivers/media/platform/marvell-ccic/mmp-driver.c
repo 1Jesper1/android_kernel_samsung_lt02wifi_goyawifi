@@ -29,8 +29,11 @@
 #include <linux/clk.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/of_graph.h>
+#include <media/v4l2-fwnode.h>
 
 #include "mcam-core.h"
+
 
 MODULE_ALIAS("platform:mmp-camera");
 MODULE_AUTHOR("Jonathan Corbet <corbet@lwn.net>");
@@ -49,6 +52,7 @@ struct mmp_camera {
 	struct clk *hclk;
 	int irq;
 	atomic_t power_count;
+	bool ctrl3_read;
 };
 
 static inline struct mmp_camera *mcam_to_cam(struct mcam_camera *mcam)
@@ -154,9 +158,17 @@ static int mmpcam_power_up(struct mcam_camera *mcam)
 		if (!IS_ERR_OR_NULL(cam->hclk))
 			clk_prepare_enable(cam->hclk);
 		mcam_clk_enable(mcam);
+		if (!cam->ctrl3_read) {
+			mcam->ctrl3_csi = mcam_reg_read(mcam, REG_CTRL3);
+			cam->ctrl3_read = true;
+		}
 		mcam_reg_write(mcam, REG_CLKCTRL,
 			       (mcam->mclk_src << 29) | mcam->mclk_div);
 		mcam_reg_clear_bit(mcam, REG_CTRL1, C1_PWRDWN);
+		/* vendor pxa_ccic_enable_mclk(): CTRL3 = 0x4 for a DVP sensor */
+		mcam_reg_write(mcam, REG_CTRL3,
+			       mcam->bus_type == V4L2_MBUS_PARALLEL ?
+			       0x4 : mcam->ctrl3_csi);
 		return 0;
 	}
 
@@ -366,7 +378,8 @@ static unsigned long mclk_recalc_rate(struct clk_hw *hw,
 {
 	struct mcam_camera *mcam = container_of(hw, struct mcam_camera, mclk_hw);
 
-	if (mcam->bus_type == V4L2_MBUS_CSI2 && mcam->mclk_div == 13)
+	/* source 3 (312 MHz) / 13 on PXA988, for CSI-2 and DVP alike */
+	if (mcam->mclk_src == 3 && mcam->mclk_div == 13)
 		return 24000000;
 	return 48000000;
 }
@@ -409,6 +422,49 @@ static int mcam_init_clk(struct mcam_camera *mcam)
 	return 0;
 }
 
+/*
+ * Board specifics from DT: the sensor endpoint selects CSI-2 (data-lanes)
+ * or 8-bit parallel (bus-width, hsync/vsync-active), and an optional
+ * "marvell,dphy" = <DPHY3 DPHY5 DPHY6> overrides the PXA988 defaults
+ * (the SM-T210 vendor board file uses <0x1208 0x11 0x0900>).
+ */
+static int mmpcam_parse_of(struct mcam_camera *mcam)
+{
+	struct device_node *np = mcam->dev->of_node, *ep;
+	struct v4l2_fwnode_endpoint vep = {};
+	u32 dphy[3];
+	int ret, *d;
+
+	if (!of_property_read_u32_array(np, "marvell,dphy", dphy, 3)) {
+		d = devm_kmemdup(mcam->dev, dphy, sizeof(dphy), GFP_KERNEL);
+		if (!d)
+			return -ENOMEM;
+		mcam->dphy = d;
+	}
+
+	ep = of_graph_get_next_endpoint(np, NULL);
+	if (!ep)
+		return 0;
+	ret = v4l2_fwnode_endpoint_parse(of_fwnode_handle(ep), &vep);
+	of_node_put(ep);
+	if (ret)
+		return ret;
+
+	switch (vep.bus_type) {
+	case V4L2_MBUS_CSI2:
+		if (vep.bus.mipi_csi2.num_data_lanes)
+			mcam->lane = vep.bus.mipi_csi2.num_data_lanes;
+		break;
+	case V4L2_MBUS_PARALLEL:
+		mcam->bus_type = V4L2_MBUS_PARALLEL;
+		mcam->bus_flags = vep.bus.parallel.flags;
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
 static int mmpcam_probe(struct platform_device *pdev)
 {
 	struct mmp_camera *cam;
@@ -444,6 +500,9 @@ static int mmpcam_probe(struct platform_device *pdev)
 		mcam->lane = 1;
 		mcam->csi_quirks = true;
 		mcam->buffer_mode = B_DMA_contig;
+		ret = mmpcam_parse_of(mcam);
+		if (ret)
+			return ret;
 	} else {
 		mcam->mclk_min = pdata->mclk_min;
 		mcam->mclk_src = pdata->mclk_src;
