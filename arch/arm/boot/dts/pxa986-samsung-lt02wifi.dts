@@ -78,14 +78,25 @@
 		};
 
 		cp_reserved: cp@6000000 {
-			reg = <0x06000000 0x02100000>;
+			reg = <0x06000000 0x01f80000>;
 			no-map;
 		};
 
 		/* Read back as /proc/last_kmsg from TWRP after a failed boot */
-		ramoops: ramoops@8100000 {
+		/* OBM shared page + stock ram_console area (HW-protected / used by 3.4 kernels) */
+		obm_shared: obm-shared@8000000 {
+			reg = <0x08000000 0x00180000>;
+			no-map;
+		};
+
+		/*
+		 * ramoops sits at the top of the CP carve-out: the 3.4 TWRP/stock
+		 * kernels keep 0x06000000-0x07ffffff out of System RAM, but they
+		 * overwrite 0x08100000 with their own ram_console.
+		 */
+		ramoops: ramoops@7f80000 {
 			compatible = "ramoops";
-			reg = <0x08100000 0x00080000>;
+			reg = <0x07f80000 0x00080000>;
 			record-size = <0>;
 			console-size = <0x00040000>;
 			ftrace-size = <0x00020000>;
@@ -188,15 +199,15 @@
 		enable-gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;	/* LCD_EN */
 
 		panel-timing {
-			clock-frequency = <51045000>;
+			clock-frequency = <50689000>;
 			hactive = <1024>;
 			vactive = <600>;
-			hfront-porch = <150>;
-			hsync-len = <20>;
-			hback-porch = <150>;
-			vfront-porch = <15>;
-			vsync-len = <3>;
-			vback-porch = <15>;
+			hfront-porch = <185>;
+			hsync-len = <16>;
+			hback-porch = <142>;
+			vfront-porch = <7>;
+			vsync-len = <4>;
+			vback-porch = <7>;
 			hsync-active = <1>;
 			vsync-active = <1>;
 		};
