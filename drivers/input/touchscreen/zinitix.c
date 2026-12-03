@@ -77,7 +77,7 @@
 #define ZINITIX_DEFAULT_MAX_Y			1920
 
 #define CHIP_ON_DELAY				15 /* ms */
-#define FIRMWARE_ON_DELAY			20 /* ms */
+#define FIRMWARE_ON_DELAY			40 /* ms */
 
 struct zinitix_chip_data {
 	u8 i2c_retries;
@@ -671,7 +671,7 @@ static const struct zinitix_chip_data zinitix_bt400_data = {
 static const struct zinitix_chip_data zinitix_bt532_data = {
 	.i2c_retries = 8,
 	.reset_delay_ms = CHIP_ON_DELAY,
-	.keep_powered_idle = true,
+	.keep_powered_idle = false,
 };
 
 static int zinitix_ts_probe(struct i2c_client *client,
