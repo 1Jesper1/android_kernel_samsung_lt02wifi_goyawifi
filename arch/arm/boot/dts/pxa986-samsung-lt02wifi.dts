@@ -111,6 +111,11 @@
 		charge-full-design-microamp-hours = <4000000>;
 		voltage-min-design-microvolt = <3350000>;
 		constant-charge-voltage-max-microvolt = <4200000>;
+		/* Charger values (SMB358, board-lt02-battery.c); 4.19 underscore names */
+		precharge-current-microamp = <450000>;
+		charge-term-current-microamp = <200000>;
+		constant_charge_current_max_microamp = <2000000>;
+		constant_charge_voltage_max_microvolt = <4200000>;
 	};
 
 	/* Bit-banged I2C buses (vendor bus numbers kept as aliases) */
@@ -808,16 +813,4 @@
 &cpu1 {
 	operating-points-v2 = <&cpu_opp_table>;
 	cpu-supply = <&buck1>;
-};
-
-/ {
-	/* 4000 mAh Li-ion pack (vendor stc3115_battery_data Cnom) */
-	battery: battery-cell {
-		compatible = "simple-battery";
-		charge-full-design-microamp-hours = <4000000>;
-		precharge-current-microamp = <450000>;
-		charge-term-current-microamp = <200000>;
-		constant_charge_current_max_microamp = <2000000>;
-		constant_charge_voltage_max_microvolt = <4200000>;
-	};
 };
