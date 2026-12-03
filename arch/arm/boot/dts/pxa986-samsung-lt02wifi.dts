@@ -630,6 +630,16 @@
 		onkey {
 			compatible = "marvell,88pm80x-onkey";
 		};
+
+		/*
+		 * GPADC1 is the battery NTC: the vendor kernel reads it through
+		 * pm80x_read_temperature() (PM800_GPADC1_MEAS1) with a 31 uA
+		 * bias set up in 88pm800.c device_gpadc_init().
+		 */
+		gpadc: gpadc {
+			compatible = "marvell,88pm800-gpadc";
+			#io-channel-cells = <1>;
+		};
 	};
 
 	pm805: codec@38 {
@@ -660,6 +670,35 @@
 		summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 		summit,usb-current-limit-microamp = <500000>;
 		summit,disable-thermistor-monitor;
+
+		/*
+		 * Battery NTC for the driver's temperature cut-off. Table from
+		 * board-lt02-battery.c lt02_temp_table (GPADC1 mV -> 0.1 C),
+		 * here as <milli-C mV>; readings outside it clamp to the ends.
+		 */
+		io-channels = <&gpadc 1>;
+		io-channel-names = "battery-ntc";
+		temperature-lookup-table = <
+			70000    64
+			67000    69
+			64000    82
+			62000    87
+			60000    93
+			58000    97
+			55000   108
+			50000   123
+			44000   146
+			42000   157
+			40000   169
+			30000   233
+			20000   343
+			10000   498
+			 2000   692
+			    0   753
+			(-2000) 819
+			(-4000) 875
+			(-5000) 930
+			(-7000) 1010>;
 	};
 };
 
