@@ -8,9 +8,11 @@
  *          Mika Westerberg <mika.westerberg@linux.intel.com>
  */
 
+#include <linux/alarmtimer.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/extcon.h>
+#include <linux/iio/consumer.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -18,6 +20,7 @@
 #include <linux/i2c.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -186,6 +189,18 @@
  * @battery_capacity: last capacity reported by a battery supply, or -1
  * @psy_nb: power supply notifier used to follow the battery capacity
  * @limit_work: re-evaluates the charge limit
+ * @temp_monitor: the battery temperature cut-off is running
+ * @temp_blocked: charging is held off by the battery temperature
+ * @temp_unverified: charging is held off until the next good reading
+ * @temp_fails: consecutive failed temperature readings
+ * @temp_last: last good battery temperature (0.1 C)
+ * @temp_stamp: boottime of @temp_last, 0 before the first reading
+ * @temp_chan: battery NTC IIO channel, or NULL to use the fuel gauge
+ * @temp_table: NTC lookup table, pairs of <milli-C mV>
+ * @temp_table_len: number of pairs in @temp_table
+ * @temp_work: reads the temperature and applies the cut-off
+ * @temp_alarm: wake alarm that schedules @temp_work, also in suspend
+ * @temp_ws: keeps the system awake until @temp_work has run
  *
  * @use_main, @use_usb, and @use_usb_otg are means to enable/disable
  * hardware support for these. This is useful when we want to have for
@@ -246,19 +261,56 @@ struct smb347_charger {
 	struct notifier_block	psy_nb;
 	struct work_struct	limit_work;
 
+	bool			temp_monitor;
 	bool			temp_blocked;
-	struct delayed_work	temp_work;
+	bool			temp_unverified;
+	unsigned int		temp_fails;
+	int			temp_last;
+	ktime_t			temp_stamp;
+	struct iio_channel	*temp_chan;
+	int			*temp_table;
+	int			temp_table_len;
+	struct work_struct	temp_work;
+	struct alarm		temp_alarm;
+	struct wakeup_source	*temp_ws;
 };
 
 /*
  * Battery temperature window in 0.1 C, used when the charger's own thermistor
  * monitor is disabled. Charging stops outside STOP and resumes inside RESUME.
+ * The Samsung kernel (board-lt02-battery.c) stops at 60 C / -5 C and resumes
+ * at 42 C / 0 C; these limits are tighter on purpose.
  */
 #define SMB347_TEMP_STOP_HIGH		450
 #define SMB347_TEMP_RESUME_HIGH		420
 #define SMB347_TEMP_STOP_LOW		0
 #define SMB347_TEMP_RESUME_LOW		20
-#define SMB347_TEMP_POLL_MS		10000
+/*
+ * Poll period while an input is online, also while suspended (RTC wake
+ * alarm). The Samsung kernel polls every 30 s while charging, in sleep too.
+ */
+#define SMB347_TEMP_POLL_MS		30000
+/* Pause charging after this many consecutive failed readings. */
+#define SMB347_TEMP_MAX_FAILS		3
+/* NTC samples per reading; min and max are dropped, like Samsung's driver. */
+#define SMB347_TEMP_SAMPLES		5
+
+static void smb347_temp_kick(struct smb347_charger *smb);
+
+/*
+ * Hold charging off until the next good temperature reading: at probe, on
+ * an input change (the last reading may be old) and when suspending with a
+ * stale or marginal reading.
+ */
+static void smb347_temp_invalidate(struct smb347_charger *smb)
+{
+	if (!smb->temp_monitor)
+		return;
+
+	mutex_lock(&smb->lock);
+	smb->temp_unverified = true;
+	mutex_unlock(&smb->lock);
+}
 
 enum smb_charger_chipid {
 	SMB345,
@@ -498,7 +550,8 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	bool limited;
 
 	mutex_lock(&smb->lock);
-	limited = smb->charge_limited || smb->temp_blocked;
+	limited = smb->charge_limited || smb->temp_blocked ||
+		  smb->temp_unverified;
 	mutex_unlock(&smb->lock);
 
 	if (smb347_is_ps_online(smb) && !limited) {
@@ -992,8 +1045,10 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	 */
 	if (irqstat_e & (IRQSTAT_E_USBIN_UV_IRQ | IRQSTAT_E_DCIN_UV_IRQ)) {
 		if (smb347_update_ps_status(smb) > 0) {
+			smb347_temp_invalidate(smb);
 			smb347_start_stop_charging(smb);
 			smb347_supplies_changed(smb);
+			smb347_temp_kick(smb);
 		}
 		handled = true;
 	}
@@ -1089,63 +1144,316 @@ static int smb347_limit_init(struct smb347_charger *smb)
 }
 
 /*
- * Stop charging while the battery is too hot or too cold, as reported by the
- * fuel gauge. A failed reading keeps the previous state.
+ * Convert an NTC voltage (mV) to milli-C with the DT lookup table: pairs of
+ * <milli-C mV>, mV strictly ascending. Linear interpolation, clamped to the
+ * table ends like the Samsung driver, so an open NTC (full scale) reads as
+ * the coldest entry and a shorted one as the hottest; both pause charging.
+ */
+static int smb347_ntc_to_temp(const int *t, int n, int mv)
+{
+	int i;
+
+	if (mv <= t[1])
+		return t[0];
+
+	for (i = 1; i < n; i++) {
+		int t0 = t[2 * i - 2], mv0 = t[2 * i - 1];
+		int t1 = t[2 * i], mv1 = t[2 * i + 1];
+
+		if (mv < mv1)
+			return t0 + (t1 - t0) * (mv - mv0) / (mv1 - mv0);
+	}
+
+	return t[2 * n - 2];
+}
+
+/* Battery NTC on the PMIC GPADC, in 0.1 C */
+static int smb347_read_ntc(struct smb347_charger *smb, int *temp, int *mv)
+{
+	int i, ret, val, sum = 0, lo = INT_MAX, hi = INT_MIN;
+
+	for (i = 0; i < SMB347_TEMP_SAMPLES; i++) {
+		ret = iio_read_channel_processed(smb->temp_chan, &val);
+		if (ret < 0)
+			return ret;
+		/* 0 mV: no conversion yet (or a shorted NTC); not trusted */
+		if (val <= 0)
+			return -ERANGE;
+		sum += val;
+		lo = min(lo, val);
+		hi = max(hi, val);
+	}
+
+	*mv = (sum - lo - hi) / (SMB347_TEMP_SAMPLES - 2);
+	*temp = smb347_ntc_to_temp(smb->temp_table, smb->temp_table_len,
+				   *mv) / 100;
+	return 0;
+}
+
+/* Fallback without an NTC channel: the fuel gauge temperature, in 0.1 C */
+static int smb347_read_gauge_temp(int *temp)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	int ret;
+
+	psy = power_supply_get_by_name("battery");
+	if (!psy)
+		return -ENODEV;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val);
+	power_supply_put(psy);
+	if (ret)
+		return ret;
+
+	*temp = val.intval;
+	return 0;
+}
+
+static void smb347_temp_kick(struct smb347_charger *smb)
+{
+	if (!smb->temp_monitor)
+		return;
+
+	/* Hold off suspend until the reading is done and the alarm re-armed */
+	__pm_stay_awake(smb->temp_ws);
+	queue_work(system_freezable_wq, &smb->temp_work);
+}
+
+static enum alarmtimer_restart smb347_temp_alarm_fn(struct alarm *alarm,
+						    ktime_t now)
+{
+	struct smb347_charger *smb = container_of(alarm, struct smb347_charger,
+						  temp_alarm);
+
+	smb347_temp_kick(smb);
+	return ALARMTIMER_NORESTART;
+}
+
+/*
+ * Stop charging while the battery is too hot or too cold. While an input is
+ * online this runs every SMB347_TEMP_POLL_MS from a boottime alarm, which
+ * wakes the system from suspend through the RTC. Charging is paused after
+ * SMB347_TEMP_MAX_FAILS consecutive failed readings and stays paused until
+ * a reading is inside the resume window again.
  */
 static void smb347_temp_work(struct work_struct *work)
 {
-	struct smb347_charger *smb = container_of(to_delayed_work(work),
-						  struct smb347_charger,
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
 						  temp_work);
-	union power_supply_propval val;
-	struct power_supply *psy;
-	bool blocked, changed;
-	int ret = -ENODEV;
+	bool blocked, changed, state_changed, online, first;
+	int ret, temp = 0, mv = -1;
 
-	psy = power_supply_get_by_name("battery");
-	if (psy) {
-		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP,
-						&val);
-		power_supply_put(psy);
-	}
-
-	if (ret) {
-		dev_warn_ratelimited(smb->dev,
-				     "no battery temperature: %d\n", ret);
-		goto out;
-	}
+	if (smb->temp_chan)
+		ret = smb347_read_ntc(smb, &temp, &mv);
+	else
+		ret = smb347_read_gauge_temp(&temp);
 
 	mutex_lock(&smb->lock);
 	blocked = smb->temp_blocked;
-	if (val.intval >= SMB347_TEMP_STOP_HIGH ||
-	    val.intval <= SMB347_TEMP_STOP_LOW)
-		blocked = true;
-	else if (val.intval <= SMB347_TEMP_RESUME_HIGH &&
-		 val.intval >= SMB347_TEMP_RESUME_LOW)
-		blocked = false;
-	changed = blocked != smb->temp_blocked;
+	changed = false;
+	first = false;
+	if (ret) {
+		if (smb->temp_fails < SMB347_TEMP_MAX_FAILS &&
+		    ++smb->temp_fails == SMB347_TEMP_MAX_FAILS)
+			blocked = true;
+	} else {
+		first = !smb->temp_stamp;
+		smb->temp_fails = 0;
+		smb->temp_last = temp;
+		smb->temp_stamp = ktime_get_boottime();
+		if (temp >= SMB347_TEMP_STOP_HIGH ||
+		    temp <= SMB347_TEMP_STOP_LOW)
+			blocked = true;
+		else if (temp <= SMB347_TEMP_RESUME_HIGH &&
+			 temp >= SMB347_TEMP_RESUME_LOW)
+			blocked = false;
+		/* A good reading lifts the hold of smb347_temp_invalidate() */
+		changed = smb->temp_unverified;
+		smb->temp_unverified = false;
+	}
+	state_changed = blocked != smb->temp_blocked;
+	changed |= state_changed;
 	smb->temp_blocked = blocked;
+	online = smb->usb_online || smb->mains_online;
 	mutex_unlock(&smb->lock);
 
+	if (ret)
+		dev_warn_ratelimited(smb->dev,
+				     "no battery temperature (%u): %d\n",
+				     smb->temp_fails, ret);
+	else if (first)
+		dev_info(smb->dev, "battery %s%d.%d C from %s (%d mV)\n",
+			 temp < 0 ? "-" : "", abs(temp) / 10, abs(temp) % 10,
+			 smb->temp_chan ? "NTC" : "fuel gauge", mv);
+
+	if (state_changed && ret)
+		dev_err(smb->dev,
+			"battery temperature unreadable: charging paused\n");
+	else if (state_changed)
+		dev_warn(smb->dev, "battery %s%d.%d C: charging %s\n",
+			 temp < 0 ? "-" : "", abs(temp) / 10, abs(temp) % 10,
+			 blocked ? "paused" : "allowed");
+
 	if (changed) {
-		dev_warn(smb->dev, "battery %d.%d C: charging %s\n",
-			 val.intval / 10, abs(val.intval % 10),
-			 blocked ? "paused" : "resumed");
 		smb347_start_stop_charging(smb);
 		smb347_supplies_changed(smb);
 	}
 
-out:
-	queue_delayed_work(system_wq, &smb->temp_work,
-			   msecs_to_jiffies(SMB347_TEMP_POLL_MS));
+	/* Unplugged: nothing charges, so stop waking up until the next plug */
+	if (online && smb->temp_monitor)
+		alarm_start_relative(&smb->temp_alarm,
+				     ms_to_ktime(SMB347_TEMP_POLL_MS));
+
+	__pm_relax(smb->temp_ws);
 }
 
 static void smb347_temp_cleanup(void *data)
 {
 	struct smb347_charger *smb = data;
 
-	cancel_delayed_work_sync(&smb->temp_work);
+	smb->temp_monitor = false;
+	alarm_cancel(&smb->temp_alarm);
+	cancel_work_sync(&smb->temp_work);
+	alarm_cancel(&smb->temp_alarm);
+	__pm_relax(smb->temp_ws);
 }
+
+static void smb347_temp_ws_release(void *data)
+{
+	struct smb347_charger *smb = data;
+
+	wakeup_source_unregister(smb->temp_ws);
+}
+
+/* Start monitoring; called last in probe so cleanup runs before teardown */
+static int smb347_temp_start(struct smb347_charger *smb)
+{
+	int ret;
+
+	if (!smb->temp_ws)
+		return 0;
+
+	INIT_WORK(&smb->temp_work, smb347_temp_work);
+	alarm_init(&smb->temp_alarm, ALARM_BOOTTIME, smb347_temp_alarm_fn);
+	ret = devm_add_action_or_reset(smb->dev, smb347_temp_cleanup, smb);
+	if (ret)
+		return ret;
+
+	smb->temp_monitor = true;
+	smb347_temp_kick(smb);
+	return 0;
+}
+
+static int smb347_temp_init(struct smb347_charger *smb)
+{
+	struct device *dev = smb->dev;
+	int n, i, ret;
+
+	if (!smb->disable_therm_monitor)
+		return 0;
+
+	/* Battery NTC through IIO, else the fuel gauge temperature */
+	if (device_property_present(dev, "io-channels")) {
+		smb->temp_chan = devm_iio_channel_get(dev, "battery-ntc");
+		if (IS_ERR(smb->temp_chan)) {
+			ret = PTR_ERR(smb->temp_chan);
+			if (ret != -EPROBE_DEFER)
+				dev_err(dev, "no battery NTC channel: %d\n", ret);
+			return ret;
+		}
+
+		n = device_property_read_u32_array(dev,
+						   "temperature-lookup-table",
+						   NULL, 0);
+		if (n < 4 || n % 2) {
+			dev_err(dev, "invalid temperature-lookup-table\n");
+			return -EINVAL;
+		}
+		smb->temp_table = devm_kcalloc(dev, n, sizeof(int), GFP_KERNEL);
+		if (!smb->temp_table)
+			return -ENOMEM;
+		ret = device_property_read_u32_array(dev,
+						     "temperature-lookup-table",
+						     (u32 *)smb->temp_table, n);
+		if (ret)
+			return ret;
+		smb->temp_table_len = n / 2;
+		for (i = 1; i < smb->temp_table_len; i++) {
+			if (smb->temp_table[2 * i + 1] <=
+			    smb->temp_table[2 * i - 1]) {
+				dev_err(dev, "temperature-lookup-table: mV not ascending\n");
+				return -EINVAL;
+			}
+		}
+	}
+
+	smb->temp_ws = wakeup_source_register(dev, "smb347-temp");
+	if (!smb->temp_ws)
+		return -ENOMEM;
+
+	/* No charging before the first good reading */
+	smb->temp_unverified = true;
+
+	return devm_add_action_or_reset(dev, smb347_temp_ws_release, smb);
+}
+
+/*
+ * Suspend keeps charging only with a fresh reading inside the resume window;
+ * otherwise charging is held off until the first reading after wake-up.
+ * The wake alarm armed by smb347_temp_work() brings the system back.
+ */
+static int __maybe_unused smb347_suspend(struct device *dev)
+{
+	struct smb347_charger *smb = dev_get_drvdata(dev);
+	bool hold;
+	s64 age;
+	int ret;
+
+	if (!smb->temp_monitor)
+		return 0;
+
+	mutex_lock(&smb->lock);
+	age = ktime_ms_delta(ktime_get_boottime(), smb->temp_stamp);
+	hold = (smb->usb_online || smb->mains_online) &&
+	       !smb->temp_blocked && !smb->temp_unverified &&
+	       (smb->temp_fails || !smb->temp_stamp ||
+		age > 2 * SMB347_TEMP_POLL_MS ||
+		smb->temp_last > SMB347_TEMP_RESUME_HIGH ||
+		smb->temp_last < SMB347_TEMP_RESUME_LOW);
+	if (hold)
+		smb->temp_unverified = true;
+	mutex_unlock(&smb->lock);
+
+	if (!hold)
+		return 0;
+
+	dev_info(dev, "battery temperature not confirmed safe: charging held during suspend\n");
+	ret = smb347_start_stop_charging(smb);
+	/* Do not sleep with charging in an unknown state */
+	return ret < 0 ? ret : 0;
+}
+
+static int __maybe_unused smb347_resume(struct device *dev)
+{
+	struct smb347_charger *smb = dev_get_drvdata(dev);
+	bool held;
+
+	if (!smb->temp_monitor)
+		return 0;
+
+	mutex_lock(&smb->lock);
+	held = smb->temp_unverified;
+	mutex_unlock(&smb->lock);
+
+	/* Runs after thaw (freezable workqueue) */
+	if (held)
+		smb347_temp_kick(smb);
+
+	return 0;
+}
+
+static SIMPLE_DEV_PM_OPS(smb347_pm_ops, smb347_suspend, smb347_resume);
 
 static void smb347_extcon_work(struct work_struct *work)
 {
@@ -1175,8 +1483,10 @@ static void smb347_extcon_work(struct work_struct *work)
 
 	/* The cable event may arrive before the charger interrupt. */
 	if (smb347_update_ps_status(smb) > 0) {
+		smb347_temp_invalidate(smb);
 		smb347_start_stop_charging(smb);
 		smb347_supplies_changed(smb);
+		smb347_temp_kick(smb);
 	}
 }
 
@@ -1716,6 +2026,11 @@ static int smb347_probe(struct i2c_client *client,
 	if (IS_ERR(smb->regmap))
 		return PTR_ERR(smb->regmap);
 
+	/* Before the supplies register, so an NTC deferral stays quiet */
+	ret = smb347_temp_init(smb);
+	if (ret)
+		return ret;
+
 	mains_usb_cfg.drv_data = smb;
 	mains_usb_cfg.of_node = dev->of_node;
 	if (smb->use_mains) {
@@ -1763,13 +2078,9 @@ static int smb347_probe(struct i2c_client *client,
 		}
 	}
 
-	if (smb->disable_therm_monitor) {
-		INIT_DELAYED_WORK(&smb->temp_work, smb347_temp_work);
-		ret = devm_add_action_or_reset(dev, smb347_temp_cleanup, smb);
-		if (ret)
-			return ret;
-		queue_delayed_work(system_wq, &smb->temp_work, 0);
-	}
+	ret = smb347_temp_start(smb);
+	if (ret)
+		return ret;
 
 	/* Apply the input mode for a cable that is already attached. */
 	if (smb->edev)
@@ -1807,6 +2118,7 @@ static struct i2c_driver smb347_driver = {
 	.driver = {
 		.name = "smb347",
 		.of_match_table = smb3xx_of_match,
+		.pm = &smb347_pm_ops,
 	},
 	.probe        = smb347_probe,
 	.remove       = smb347_remove,
