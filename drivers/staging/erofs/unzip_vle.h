@@ -199,8 +199,18 @@ static inline void z_erofs_onlinepage_endio(struct page *page)
 	v = atomic_dec_return(u.o);
 	if (!(v & Z_EROFS_ONLINEPAGE_COUNT_MASK)) {
 		ClearPagePrivate(page);
-		if (!PageError(page))
+		if (!PageError(page)) {
+			/*
+			 * The page was filled through kernel mappings
+			 * (kmap_atomic/vmap/per-CPU copy).  On ARM, a page that
+			 * served as in-place I/O buffer got PG_dcache_clean set
+			 * by the DMA unmap, so without this the exec mapping
+			 * skips the D-cache clean and the I-cache fetches stale
+			 * (compressed) bytes from memory.
+			 */
+			flush_dcache_page(page);
 			SetPageUptodate(page);
+		}
 		unlock_page(page);
 	}
 
