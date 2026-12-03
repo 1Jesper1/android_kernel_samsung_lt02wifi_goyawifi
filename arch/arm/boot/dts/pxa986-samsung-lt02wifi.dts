@@ -55,6 +55,15 @@
 		ranges;
 		bootargs = "console=ttyS0,115200 console=tty0 earlyprintk panic=10";
 		stdout-path = "serial0:115200n8";
+
+		framebuffer0: framebuffer@17000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x17000000 (1024 * 600 * 4)>;
+			width = <1024>;
+			height = <600>;
+			stride = <4096>;
+			format = "a8r8g8b8";
+		};
 	};
 
 	memory@0 {
@@ -71,6 +80,11 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 		ranges;
+
+		bootfb@17000000 {
+			reg = <0x17000000 0x00300000>;
+			no-map;
+		};
 
 		obm_reserved: obm@0 {
 			reg = <0x00000000 0x00100000>;
@@ -400,6 +414,7 @@
 
 	/* Vendor: lt02_i2c2_info[] "tc35876x" @ 0x64 with vx5b3dx_data */
 	lvds-bridge@64 {
+		status = "disabled"; /* diag: bridge off */
 		compatible = "samsung,lt02-vx5b3d", "quicklogic,vx5b3d";
 		reg = <0x64>;
 		pinctrl-names = "default";
@@ -655,7 +670,6 @@
 };
 
 &usb {
-	extcon = <&muic>;
 	force-vbus;
 	status = "okay";
 };
@@ -725,7 +739,7 @@
 
 /* MIPI DSI (4 lanes, RGB888, burst sync events) -> VX5B3D -> LVDS panel */
 &dsi {
-	status = "okay";
+	status = "disabled";
 
 	ports {
 		port@1 {
@@ -738,7 +752,7 @@
 };
 
 &lcd {
-	status = "okay";
+	status = "disabled";
 };
 
 &gc_power {
@@ -764,7 +778,7 @@
 };
 
 &watchdog {
-	status = "okay";
+	status = "disabled";
 };
 
 / {
