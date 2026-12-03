@@ -8,8 +8,10 @@
  * Board facts come from the Samsung SM-T210 KitKat kernel (board-lt02*.c,
  * mfp-pxa986-lt02.h). Differences from the SM-T110 (goyawifi):
  *   - PMIC 88PM800 (not 88PM822), same 0x30/0x31 + 88PM805 codec at 0x38
- *   - display: MIPI DSI -> Toshiba TC35876x -> LVDS (not VX5B3D);
- *     the bridge is alone on TWSI1, touch moved to a GPIO I2C bus
+ *   - display: same MIPI DSI -> QuickLogic VX5B3D -> LVDS chain (the vendor
+ *     code calls it "tc35876x" but talks the VX5B3D protocol at 0x64), with
+ *     a 48.19 MHz LVDS clock and different panel timings; the bridge is
+ *     alone on TWSI1, touch moved to a GPIO I2C bus
  *   - charger SMB358 on TWSI2, STC3115 fuel gauge on GPIO I2C
  *   - MUIC SM5502/FSA9480 at 0x25 (not RT8973A)
  *   - BMC150 accel+magnetometer, GP2AP030 light/proximity
@@ -17,7 +19,7 @@
  *   - KERNEL partition is 12 MiB (SM-T110: 16 MiB)
  *
  * Status: bring-up milestone M0 (boot to USB adb). Nodes for parts without a
- * 4.19 driver yet (TC35876x, SMB358, STC3115, GP2AP030, cameras) are present
+ * 4.19 driver yet (SMB358, STC3115, GP2AP030, cameras) are present
  * but disabled; see the TODO notes.
  */
 
@@ -156,6 +158,40 @@
 		vin-supply = <&tsp_ldo_rev0>;
 		startup-delay-us = <15000>;
 		regulator-boot-on;
+	};
+
+	/*
+	 * BOE 7.0" WSVGA LVDS panel. Timings are the LCD controller / DSI side
+	 * video mode of the vendor kernel (video_modes_lt02[] in
+	 * lcd_tc35876x_boeot_wsvga_mipi.c, default for panel_id 1/3); the
+	 * bridge regenerates the LVDS timing from its own 48.19 MHz clock.
+	 */
+	panel: panel {
+		compatible = "boe,hv070wsa-100", "panel-lvds";
+		width-mm = <154>;
+		height-mm = <90>;
+		data-mapping = "vesa-24";
+		enable-gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;	/* LCD_EN */
+
+		panel-timing {
+			clock-frequency = <51045000>;
+			hactive = <1024>;
+			vactive = <600>;
+			hfront-porch = <150>;
+			hsync-len = <20>;
+			hback-porch = <150>;
+			vfront-porch = <15>;
+			vsync-len = <3>;
+			vback-porch = <15>;
+			hsync-active = <1>;
+			vsync-active = <1>;
+		};
+
+		port {
+			panel_in_lvds: endpoint {
+				remote-endpoint = <&bridge_out_panel>;
+			};
+		};
 	};
 
 	sensor_i2c: i2c-sensor {
@@ -303,7 +339,7 @@
 	status = "okay";
 };
 
-/* TWSI1 (CI2C2): TC35876x DSI-to-LVDS bridge only */
+/* TWSI1 (CI2C2): DSI-to-LVDS bridge only */
 &twsi1 {
 	pinctrl-names = "default", "gpio";
 	pinctrl-0 = <&twsi1_pins>;
@@ -312,19 +348,36 @@
 	sda-gpios = <&gpio 88 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	status = "okay";
 
-	/* TODO(lt02): needs a tc35876x drm_bridge driver (KK: lcd_tc35876x_boeot_wsvga_mipi.c) */
-	lvds-bridge@f {
-		compatible = "toshiba,tc35876x";
-		reg = <0x0f>;
+	/* Vendor: lt02_i2c2_info[] "tc35876x" @ 0x64 with vx5b3dx_data */
+	lvds-bridge@64 {
+		compatible = "samsung,lt02-vx5b3d", "quicklogic,vx5b3d";
+		reg = <0x64>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&display_pins>;
-		vddc-supply = <&ldo16>;		/* V_LVDS_1V2 */
-		vddio-supply = <&ldo17>;	/* V_LVDS_1V8 */
-		vddlvds-supply = <&ldo14>;	/* VREG_L16_LVDS_3P3 */
-		reset-gpios = <&gpio 18 GPIO_ACTIVE_LOW>;
-		enable-gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;
-		backlight-enable-gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;
-		status = "disabled";
+		vdd12-supply = <&ldo16>;	/* V_LVDS_1V2 */
+		vdd18-supply = <&ldo17>;	/* V_LVDS_1V8 */
+		vdd33-supply = <&ldo14>;	/* VREG_L16_LVDS_3P3 */
+		reset-gpios = <&gpio 18 GPIO_ACTIVE_LOW>;		/* LVDS_RST */
+		backlight-enable-gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;	/* LCD_BL_EN */
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				bridge_in_dsi: endpoint {
+					remote-endpoint = <&dsi_out_bridge>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				bridge_out_panel: endpoint {
+					remote-endpoint = <&panel_in_lvds>;
+				};
+			};
+		};
 	};
 };
 
@@ -471,10 +524,9 @@
 
 			ldo14: ldo14 {
 				regulator-name = "v_lvds_3v3";
-				regulator-min-microvolt = <1200000>;
+				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-boot-on;
-				regulator-always-on;
 			};
 
 			ldo15: ldo15 {
@@ -486,15 +538,15 @@
 			ldo16: ldo16 {
 				regulator-name = "v_lvds_1v2";
 				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <3300000>;
+				regulator-max-microvolt = <1200000>;
 				regulator-boot-on;
 				regulator-always-on;
 			};
 
 			ldo17: ldo17 {
 				regulator-name = "v_lvds_1v8";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <3300000>;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
 				regulator-boot-on;
 				regulator-always-on;
 			};
@@ -607,6 +659,24 @@
 		interrupt-parent = <&gpio>;
 		interrupts = <84 IRQ_TYPE_EDGE_FALLING>;
 	};
+};
+
+/* MIPI DSI (4 lanes, RGB888, burst sync events) -> VX5B3D -> LVDS panel */
+&dsi {
+	status = "okay";
+
+	ports {
+		port@1 {
+			reg = <1>;
+			dsi_out_bridge: endpoint {
+				remote-endpoint = <&bridge_in_dsi>;
+			};
+		};
+	};
+};
+
+&lcd {
+	status = "okay";
 };
 
 &gc_power {
