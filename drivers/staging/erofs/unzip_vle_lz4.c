@@ -28,72 +28,47 @@ int z_erofs_vle_plain_copy(struct page **compressed_pages,
 			   unsigned nr_pages,
 			   unsigned short pageofs)
 {
-	unsigned i, j;
-	void *src = NULL;
+	unsigned i;
 	const unsigned righthalf = PAGE_SIZE - pageofs;
 	char *percpu_data;
-	bool mirrored[Z_EROFS_CLUSTER_MAX_PAGES] = { 0 };
 
+	/*
+	 * Snapshot the whole plain cluster into the per-CPU buffer first.
+	 * Compressed pages can also be output pages (in-place I/O), so they
+	 * must not be read after any output page has been written.  Each
+	 * kmap_atomic() is paired with its kunmap_atomic() right away, so
+	 * the highmem kmap stack and preempt/pagefault counts stay balanced.
+	 */
 	preempt_disable();
 	percpu_data = erofs_pcpubuf[smp_processor_id()].data;
 
-	j = 0;
-	for (i = 0; i < nr_pages; j = i++) {
-		struct page *page = pages[i];
+	for (i = 0; i < clusterpages; ++i) {
+		void *src = kmap_atomic(compressed_pages[i]);
+
+		memcpy(percpu_data + i * PAGE_SIZE, src, PAGE_SIZE);
+		kunmap_atomic(src);
+	}
+
+	for (i = 0; i < nr_pages && i <= clusterpages; ++i) {
 		void *dst;
 
-		if (page == NULL) {
-			if (src != NULL) {
-				if (!mirrored[j])
-					kunmap_atomic(src);
-				src = NULL;
-			}
+		if (pages[i] == NULL)
 			continue;
-		}
 
-		dst = kmap_atomic(page);
+		dst = kmap_atomic(pages[i]);
 
-		for (; j < clusterpages; ++j) {
-			if (compressed_pages[j] != page)
-				continue;
+		/* head part: tail of the previous raw page */
+		if (i)
+			memcpy(dst, percpu_data + i * PAGE_SIZE - pageofs,
+			       pageofs);
 
-			DBG_BUGON(mirrored[j]);
-			memcpy(percpu_data + j * PAGE_SIZE, dst, PAGE_SIZE);
-			mirrored[j] = true;
-			break;
-		}
-
-		if (i) {
-			if (src == NULL)
-				src = mirrored[i-1] ?
-					percpu_data + (i-1) * PAGE_SIZE :
-					kmap_atomic(compressed_pages[i-1]);
-
-			memcpy(dst, src + righthalf, pageofs);
-
-			if (!mirrored[i-1])
-				kunmap_atomic(src);
-
-			if (unlikely(i >= clusterpages)) {
-				kunmap_atomic(dst);
-				break;
-			}
-		}
-
-		if (!righthalf)
-			src = NULL;
-		else {
-			src = mirrored[i] ? percpu_data + i * PAGE_SIZE :
-				kmap_atomic(compressed_pages[i]);
-
-			memcpy(dst + pageofs, src, righthalf);
-		}
+		/* tail part: head of the current raw page */
+		if (i < clusterpages)
+			memcpy(dst + pageofs, percpu_data + i * PAGE_SIZE,
+			       righthalf);
 
 		kunmap_atomic(dst);
 	}
-
-	if (src != NULL && !mirrored[j])
-		kunmap_atomic(src);
 
 	preempt_enable();
 	return 0;
