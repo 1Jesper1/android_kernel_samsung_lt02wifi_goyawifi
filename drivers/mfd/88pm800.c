@@ -436,6 +436,52 @@ static void pm822_poweroff(void)
 	machine_restart(NULL);
 }
 
+/*
+ * 88PM800 (SM-T210): without this the system only halts on "power off" and
+ * the hardware watchdog restarts it. Same sequence as Samsung's
+ * emei_dkb_poweroff(): clear the boot reason in USER_DATA3, set SW_PDOWN.
+ */
+#define PM800_BOOT_REASON_REG	0xea
+#define PM800_BOOT_BY_HW_RESET	0x40
+
+static struct regmap *pm800_off_map;
+
+static void pm800_poweroff(void)
+{
+	pr_emerg("88pm800: powering off\n");
+	regmap_write(pm800_off_map, PM800_BOOT_REASON_REG, 0);
+	regmap_update_bits(pm800_off_map, PM800_WAKEUP1, BIT(5), BIT(5));
+	mdelay(1000);
+	pr_emerg("88pm800: still powered, restarting\n");
+	machine_restart(NULL);
+}
+
+/*
+ * S-Boot treats a boot with a cable attached as offline charging unless the
+ * kernel marked it as a reboot (Samsung's board-lt02.c reboot_notifier_func).
+ */
+#define PM800_REBOOT_FLAG_REG	0xef
+#define PM800_REBOOT_INTENDED	BIT(1)
+
+static int pm800_reboot_notify(struct notifier_block *nb,
+			       unsigned long action, void *data)
+{
+	int ret;
+
+	if (action == SYS_POWER_OFF)
+		return NOTIFY_DONE;
+
+	ret = regmap_update_bits(pm800_off_map, PM800_REBOOT_FLAG_REG,
+				 PM800_REBOOT_INTENDED, PM800_REBOOT_INTENDED);
+	if (ret)
+		pr_err("88pm800: cannot set reboot flag (%d)\n", ret);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block pm800_reboot_nb = {
+	.notifier_call = pm800_reboot_notify,
+};
+
 static int device_gpadc_init_822(struct pm80x_chip *chip)
 {
 	struct pm80x_subchip *subchip = chip->subchip;
@@ -852,6 +898,21 @@ static int pm800_probe(struct i2c_client *client,
 		pm822_base_map = chip->regmap;
 		pm_power_off = pm822_poweroff;
 		register_reboot_notifier(&pm822_reboot_nb);
+	} else if (chip->type == CHIP_PM800) {
+		unsigned int reason = 0;
+
+		/*
+		 * S-Boot reads this on the next boot. A stale "power key" value
+		 * with a cable attached sends a reboot to offline charging, so
+		 * overwrite it as Samsung's device_800_init() does.
+		 */
+		if (!regmap_read(chip->regmap, PM800_BOOT_REASON_REG, &reason))
+			dev_info(chip->dev, "boot reason reg = 0x%02x\n", reason);
+		regmap_write(chip->regmap, PM800_BOOT_REASON_REG,
+			     PM800_BOOT_BY_HW_RESET);
+		pm800_off_map = chip->regmap;
+		pm_power_off = pm800_poweroff;
+		register_reboot_notifier(&pm800_reboot_nb);
 	}
 
 	return 0;
@@ -873,6 +934,10 @@ static int pm800_remove(struct i2c_client *client)
 		if (pm_power_off == pm822_poweroff)
 			pm_power_off = NULL;
 		pm822_base_map = NULL;
+	} else if (chip->type == CHIP_PM800) {
+		unregister_reboot_notifier(&pm800_reboot_nb);
+		if (pm_power_off == pm800_poweroff)
+			pm_power_off = NULL;
 	}
 
 	mfd_remove_devices(chip->dev);

@@ -19,8 +19,9 @@
  *   - KERNEL partition is 12 MiB (SM-T110: 16 MiB)
  *
  * Status: bring-up milestone M0 (boot to USB adb). Nodes for parts without a
- * 4.19 driver yet (SMB358, STC3115, GP2AP030, cameras) are present
- * but disabled; see the TODO notes.
+ * 4.19 driver yet (SMB358, STC3115, GP2AP030) are present but disabled;
+ * see the TODO notes. Cameras: rear SR352 on TWSI0 + CCIC CSI-2; the front
+ * SR130PC10 has its own dtb (pxa986-samsung-lt02wifi-frontcam.dts).
  */
 
 /dts-v1/;
@@ -172,6 +173,33 @@
 	};
 
 	/*
+	 * Front (VT) camera rails, GPIO switched (samsung_camera_lt02.c
+	 * SUB_EN_VT_2dot8V / SUB_EN_VT_1dot8V). The vendor turns them on for
+	 * either sensor, so both sensor nodes consume them.
+	 */
+	vt_cam_2v8: regulator-vt-cam-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vt_cam_a2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&gpio 103 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vt_cam_2v8_pins>;
+	};
+
+	vt_cam_1v8: regulator-vt-cam-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vt_cam_d1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&gpio 104 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vt_cam_1v8_pins>;
+	};
+
+	/*
 	 * BOE 7.0" WSVGA LVDS panel. Timings are the LCD controller / DSI side
 	 * video mode of the vendor kernel (video_modes_lt02[] in
 	 * lcd_tc35876x_boeot_wsvga_mipi.c, default for panel_id 1/3); the
@@ -315,6 +343,49 @@
 		};
 	};
 
+	/* CSR SiRF GPS on uart2; the HAL switches it via /proc/driver/sirf */
+	gps {
+		compatible = "samsung,lt02wifi-sirf";
+		reset-gpios = <&gpio 6 GPIO_ACTIVE_HIGH>;
+		onoff-gpios = <&gpio 7 GPIO_ACTIVE_HIGH>;
+		vgps-supply = <&ldo19>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gps_ctrl_pins>;
+	};
+
+	/*
+	 * Front camera bus: vendor i2c-gpio bus 8, SDA GPIO20 / SCL GPIO19, used
+	 * on every board after rev 0.0 (ours reports board_id 5). Those pins are
+	 * also claimed above by tsp_ldo_rev0 (GPIO20, the rev 0.0 touch LDO) and
+	 * the panel enable-gpios (GPIO19, labelled LCD_EN but not driven by the
+	 * vendor kernel), so this bus stays disabled here.
+	 * pxa986-samsung-lt02wifi-frontcam.dts drops those two users and routes
+	 * the CCIC to this sensor instead of the rear one.
+	 */
+	front_cam_i2c: i2c-front-camera {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 20 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 19 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <3>;	/* vendor udelay = 3 */
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		front_camera: camera@20 {
+			compatible = "siliconfile,sr130pc10";
+			reg = <0x20>;
+			clocks = <&ccic>;
+			vddio-supply = <&ldo11>;
+			avdd-supply = <&vt_cam_2v8>;
+			dvdd-supply = <&vt_cam_1v8>;
+			main-dvdd-supply = <&buck5>;
+			/* CAM_VGA_nSTBY: driven high to run, like the rear STBY */
+			standby-gpios = <&gpio 81 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&gpio 82 GPIO_ACTIVE_LOW>;	/* CAM_VGA_nRST */
+			status = "disabled";
+		};
+	};
+
 	wifi_pwrseq: wifi-pwrseq {
 		compatible = "mmc-pwrseq-simple";
 		/* WLAN_PD on the CLK_REQ pad (GPIO123), WLAN_BT_RESET on GPIO34 */
@@ -406,6 +477,40 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart2_pins>;
 	status = "okay";
+};
+
+/*
+ * TWSI0 (CI2C, GPIO79/80): rear camera only. Vendor emeidkb_ci2c_pdata
+ * (fast mode) with iclink_r01[ID_SR352] on adapter 0 at 0x40 >> 1.
+ */
+&twsi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&twsi0_pins>;
+	mrvl,i2c-fast-mode;
+	status = "okay";
+
+	rear_camera: camera@20 {
+		compatible = "siliconfile,sr352";
+		reg = <0x20>;
+		clocks = <&ccic>;
+		vddio-supply = <&ldo11>;	/* V_CAM_IO 1.8 V */
+		avdd-supply = <&ldo8>;		/* V_3M_A2.8V */
+		sub-avdd-supply = <&vt_cam_2v8>;
+		sub-dvdd-supply = <&vt_cam_1v8>;
+		dvdd-supply = <&buck5>;		/* V_CAM_C 1.25 V */
+		standby-gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;	/* 5M_CAM_STBY */
+		reset-gpios = <&gpio 15 GPIO_ACTIVE_LOW>;	/* 5M_CAM_RST */
+		pinctrl-names = "default";
+		pinctrl-0 = <&rear_camera_pins>;
+
+		port {
+			rear_camera_out: endpoint {
+				remote-endpoint = <&ccic_in>;
+				clock-lanes = <0>;
+				data-lanes = <1>;
+			};
+		};
+	};
 };
 
 /* TWSI1 (CI2C2): touch controller and DSI-to-LVDS bridge */
@@ -517,10 +622,11 @@
 				regulator-always-on;
 			};
 
+			/* Camera core: vendor sr352_power() sets 1.25 V */
 			buck5: buck5 {
 				regulator-name = "v_cam_c";
-				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <3950000>;
+				regulator-min-microvolt = <1250000>;
+				regulator-max-microvolt = <1250000>;
 			};
 
 			ldo1: ldo1 {
@@ -574,9 +680,10 @@
 			};
 
 			ldo8: ldo8 {
+				/* Rear camera AVDD: vendor sets 2.8 V */
 				regulator-name = "v_3m_a2v8";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <3300000>;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 
 			ldo9: ldo9 {
@@ -592,9 +699,10 @@
 			};
 
 			ldo11: ldo11 {
+				/* Camera I/O (both sensors): vendor sets 1.8 V */
 				regulator-name = "v_cam_io";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <3300000>;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
 			};
 
 			ldo12: ldo12 {
@@ -648,8 +756,8 @@
 
 			ldo19: ldo19 {
 				regulator-name = "v_gps_1v8";
-				regulator-min-microvolt = <1700000>;
-				regulator-max-microvolt = <3300000>;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
 			};
 		};
 
@@ -711,6 +819,8 @@
 		summit,enable-usb-charging;
 		summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 		summit,usb-current-limit-microamp = <500000>;
+		/* wall charger (DCP) only, vendor value; PC ports stay at 500 mA */
+		summit,mains-current-limit-microamp = <1800000>;
 		summit,disable-thermistor-monitor;
 
 		/*
@@ -831,6 +941,87 @@
 	status = "okay";
 };
 
+/*
+ * Camera controller. One CCIC serves both sensors, as in the vendor kernel:
+ * input 0 is the rear SR352 (MIPI CSI-2, 1 lane, MCLK 312 MHz / 13 = 24 MHz),
+ * input 1 the front SR130PC10 (8-bit DVP, VSYNC active low).
+ * DPHY values from mv_cam_data_forssg in samsung_camera_lt02.c.
+ */
+&ccic {
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_mclk_pins &front_camera_ctrl_pins>;
+	marvell,dphy = <0x1208 0x11 0x0900>;
+	status = "okay";
+
+	port {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		ccic_in: endpoint@0 {
+			reg = <0>;
+			remote-endpoint = <&rear_camera_out>;
+			clock-lanes = <0>;
+			data-lanes = <1>;
+		};
+
+		ccic_in_front: endpoint@1 {
+			reg = <1>;
+			remote-endpoint = <&front_camera_out>;
+			bus-width = <8>;
+			hsync-active = <1>;
+			vsync-active = <0>;
+		};
+	};
+};
+
+/*
+ * GPIO19/20 carry the front camera I2C. The vendor kernel drives neither the
+ * panel enable (GPIO19) nor the rev 0.0 touch LDO (GPIO20) after rev 0.0.
+ */
+&panel {
+	/delete-property/ enable-gpios;
+};
+
+&tsp_ldo_rev0 {
+	/delete-property/ gpio;
+	/delete-property/ enable-active-high;
+};
+
+&touch_pins {
+	pinctrl-single,pins = <
+		GPIO96 AF0	/* TSP_LDO_ON (board rev 0.1+) */
+	>;
+	pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
+};
+
+&display_pins {
+	pinctrl-single,pins = <
+		GPIO18 AF0	/* LVDS_RST */
+		GPIO97 AF0	/* LCD_BL_EN */
+	>;
+};
+
+&front_cam_i2c {
+	pinctrl-names = "default";
+	pinctrl-0 = <&front_cam_i2c_pins>;
+	status = "okay";
+};
+
+&front_camera {
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_dvp_pins>;
+	status = "okay";
+
+	port {
+		front_camera_out: endpoint {
+			remote-endpoint = <&ccic_in_front>;
+			bus-width = <8>;
+			hsync-active = <1>;
+			vsync-active = <0>;
+		};
+	};
+};
+
 &gc_power {
 	power-supply = <&buck1>;
 	status = "okay";
@@ -926,4 +1117,9 @@
 &cpu1 {
 	operating-points-v2 = <&cpu_opp_table>;
 	cpu-supply = <&buck1>;
+};
+
+/* pxa988.dtsi gives TWSI1 4 KiB, which overlaps TWSI0 (camera) at 0xd4011000 */
+&twsi1 {
+	reg = <0xd4010800 0x800>;
 };

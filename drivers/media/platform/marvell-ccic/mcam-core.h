@@ -99,6 +99,18 @@ struct mcam_frame_state {
  *          the dev_lock spinlock; they are marked as such by comments.
  *          dev_lock is also required for access to device registers.
  */
+#define MCAM_MAX_INPUTS 2
+
+/* One sensor endpoint of the controller (V4L2 input = endpoint reg) */
+struct mcam_input {
+	struct v4l2_async_subdev asd;	/* must be first */
+	unsigned int index;
+	struct v4l2_subdev *sd;
+	enum v4l2_mbus_type bus_type;
+	unsigned int bus_flags;
+	int lane;
+};
+
 struct mcam_camera {
 	/*
 	 * These fields should be set by the platform code prior to
@@ -121,6 +133,10 @@ struct mcam_camera {
 
 	int ccic_id;
 	enum v4l2_mbus_type bus_type;
+	unsigned int bus_flags;	/* V4L2_MBUS_* of a parallel endpoint */
+	u32 ctrl3_csi;		/* REG_CTRL3 value for a CSI-2 sensor */
+	struct mcam_input *inputs[MCAM_MAX_INPUTS];
+	unsigned int input;	/* selected V4L2 input */
 	/* MIPI support */
 	/* The dphy config value, allocated in board file
 	 * dphy[0]: DPHY3
@@ -352,6 +368,7 @@ int mccic_resume(struct mcam_camera *cam);
 #define	  C0_SIFM_MASK	  0xc0000000	/* SIF mode bits */
 
 /* Bits below C1_444ALPHA are not present in Cafe */
+#define REG_CTRL3	0x1ec	/* PXA988 CCIC parallel mode (vendor mmp_camera.h) */
 #define REG_CTRL1	0x40	/* Control 1 */
 #define	  C1_CLKGATE	  0x00000001	/* Sensor clock gate */
 #define   C1_DESC_ENA	  0x00000100	/* DMA descriptor enable */

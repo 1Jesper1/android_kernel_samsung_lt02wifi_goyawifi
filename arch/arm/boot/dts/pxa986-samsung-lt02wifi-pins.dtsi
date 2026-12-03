@@ -18,10 +18,19 @@
 		pinctrl-single,drive-strength = <DS_MEDIUM DS_MASK>;
 	};
 
+	gps_ctrl_pins: gps-ctrl-pins {
+		pinctrl-single,pins = <
+			GPIO6 AF0	/* AP_AGPS_RESETn */
+			GPIO7 AF0	/* AP_AGPS_ONOFF */
+		>;
+	};
+
 	uart2_pins: uart2-pins {
 		pinctrl-single,pins = <
 			GPIO45 AF1	/* GPS_UART_RXD */
 			GPIO46 AF1	/* GPS_UART_TXD */
+			GPIO29 AF4	/* GPS_UART_CTS */
+			GPIO30 AF4	/* GPS_UART_RTS */
 		>;
 		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
 		pinctrl-single,drive-strength = <DS_MEDIUM DS_MASK>;
@@ -240,5 +249,79 @@
 			GPIO84 AF0	/* WLAN_WU_HOST */
 		>;
 		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
+	};
+
+	/* Cameras: board-lt02-pins.c (rev 0.3+ table), samsung_camera_lt02.c */
+	twsi0_pins: twsi0-pins {
+		pinctrl-single,pins = <
+			GPIO79 AF1	/* CAM_SCL (CI2C) */
+			GPIO80 AF1	/* CAM_SDA (CI2C) */
+		>;
+	};
+
+	cam_mclk_pins: cam-mclk-pins {
+		pinctrl-single,pins = <
+			GPIO77 AF1	/* CAM_MCLK */
+		>;
+		pinctrl-single,low-power-mode = <LPM_DRIVE_LOW LPM_MASK>;
+	};
+
+	rear_camera_pins: rear-camera-pins {
+		pinctrl-single,pins = <
+			GPIO14 AF0	/* 5M_CAM_STBY */
+			GPIO15 AF0	/* 5M_CAM_RST */
+		>;
+		pinctrl-single,low-power-mode = <LPM_DRIVE_LOW LPM_MASK>;
+	};
+
+	/*
+	 * Front sensor standby/reset: vendor MFP_PULL_LOW, so the SR130PC10
+	 * stays in reset while only the rear sensor (which powers the VT
+	 * rails too) is in use.
+	 */
+	front_camera_ctrl_pins: front-camera-ctrl-pins {
+		pinctrl-single,pins = <
+			GPIO81 AF0	/* CAM_VGA_nSTBY */
+			GPIO82 AF0	/* CAM_VGA_nRST */
+		>;
+		pinctrl-single,bias-pulldown = <PULL_DOWN PULL_DOWN PULL_NONE PULL_MASK>;
+		pinctrl-single,low-power-mode = <LPM_DRIVE_LOW LPM_MASK>;
+	};
+
+	vt_cam_2v8_pins: vt-cam-2v8-pins {
+		pinctrl-single,pins = <
+			SM_NCS0 AF1	/* GPIO103 VT_2.8_EN */
+		>;
+		pinctrl-single,low-power-mode = <LPM_DRIVE_LOW LPM_MASK>;
+	};
+
+	vt_cam_1v8_pins: vt-cam-1v8-pins {
+		pinctrl-single,pins = <
+			SM_NCS1 AF1	/* GPIO104 VT_1.8_EN */
+		>;
+		pinctrl-single,low-power-mode = <LPM_DRIVE_LOW LPM_MASK>;
+	};
+
+	front_cam_i2c_pins: front-cam-i2c-pins {
+		pinctrl-single,pins = <
+			GPIO19 AF0	/* front CAM SCL (bit-bang, bus 8) */
+			GPIO20 AF0	/* front CAM SDA (bit-bang, bus 8) */
+		>;
+	};
+
+	cam_dvp_pins: cam-dvp-pins {
+		pinctrl-single,pins = <
+			GPIO67 AF1	/* CCIC_IN7 */
+			GPIO68 AF1	/* CCIC_IN6 */
+			GPIO69 AF1	/* CCIC_IN5 */
+			GPIO70 AF1	/* CCIC_IN4 */
+			GPIO71 AF1	/* CCIC_IN3 */
+			GPIO72 AF1	/* CCIC_IN2 */
+			GPIO73 AF1	/* CCIC_IN1 */
+			GPIO74 AF1	/* CCIC_IN0 */
+			GPIO75 AF1	/* CAM_HSYNC */
+			GPIO76 AF1	/* CAM_VSYNC */
+			GPIO78 AF1	/* CAM_PCLK */
+		>;
 	};
 };

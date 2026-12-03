@@ -542,4 +542,10 @@ source "drivers/misc/echo/Kconfig"
 source "drivers/misc/cxl/Kconfig"
 source "drivers/misc/ocxl/Kconfig"
 source "drivers/misc/cardreader/Kconfig"
+config LT02_SIRF_GPS
+	tristate "Samsung SM-T210 SiRF GPS power control"
+	depends on OF && PROC_FS && REGULATOR && GPIOLIB
+	help
+	  Provides /proc/driver/sirf for Samsung's GPS HAL.
+
 endmenu

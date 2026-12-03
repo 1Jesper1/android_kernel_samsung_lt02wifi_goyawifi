@@ -626,7 +626,12 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 	if (id == SMB358) {
 		unsigned int limit = smb->usb_hc_current_limit;
 
-		if (!limit)
+		/*
+		 * With an extcon device, HC mode (which uses this register)
+		 * is only selected for a dedicated charger; other sources
+		 * stay in USB5 mode, so program the wall charger limit.
+		 */
+		if (!limit || (smb->edev && smb->mains_current_limit))
 			limit = smb->mains_current_limit;
 		if (!limit)
 			return 0;
