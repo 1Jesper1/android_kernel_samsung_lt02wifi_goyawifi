@@ -135,6 +135,7 @@
  * @regmap: pointer to driver regmap
  * @mains: power_supply instance for AC/DC power
  * @usb: power_supply instance for USB power
+ * @id: SMB charger ID
  * @mains_online: is AC/DC input connected
  * @usb_online: is USB input connected
  * @charging_enabled: is charging enabled
@@ -143,7 +144,7 @@
  * @pre_charge_current: current (in uA) to use in pre-charging phase
  * @termination_current: current (in uA) used to determine when the
  *			 charging cycle terminates
- * @pre_to_fast_voltage: voltage (in uV) treshold used for transitioning to
+ * @pre_to_fast_voltage: voltage (in uV) threshold used for transitioning to
  *			 pre-charge to fast charge mode
  * @mains_current_limit: maximum input current drawn from AC/DC input (in uA)
  * @usb_hc_current_limit: maximum input high current (in uA) drawn from USB
@@ -191,6 +192,7 @@ struct smb347_charger {
 	struct regmap		*regmap;
 	struct power_supply	*mains;
 	struct power_supply	*usb;
+	unsigned int		id;
 	bool			mains_online;
 	bool			usb_online;
 	bool			charging_enabled;
@@ -216,58 +218,58 @@ struct smb347_charger {
 	unsigned int		enable_control;
 };
 
+enum smb_charger_chipid {
+	SMB345,
+	SMB347,
+	SMB358,
+	NUM_CHIP_TYPES,
+};
+
 /* Fast charge current in uA */
-static const unsigned int fcc_tbl[] = {
-	700000,
-	900000,
-	1200000,
-	1500000,
-	1800000,
-	2000000,
-	2200000,
-	2500000,
+static const unsigned int fcc_tbl[NUM_CHIP_TYPES][8] = {
+	[SMB345] = {  200000,  450000,  600000,  900000,
+		     1300000, 1500000, 1800000, 2000000 },
+	[SMB347] = {  700000,  900000, 1200000, 1500000,
+		     1800000, 2000000, 2200000, 2500000 },
+	[SMB358] = {  200000,  450000,  600000,  900000,
+		     1300000, 1500000, 1800000, 2000000 },
 };
 
 /* Pre-charge current in uA */
-static const unsigned int pcc_tbl[] = {
-	100000,
-	150000,
-	200000,
-	250000,
+static const unsigned int pcc_tbl[NUM_CHIP_TYPES][4] = {
+	[SMB345] = { 150000, 250000, 350000, 450000 },
+	[SMB347] = { 100000, 150000, 200000, 250000 },
+	[SMB358] = { 150000, 250000, 350000, 450000 },
 };
 
 /* Termination current in uA */
-static const unsigned int tc_tbl[] = {
-	37500,
-	50000,
-	100000,
-	150000,
-	200000,
-	250000,
-	500000,
-	600000,
+static const unsigned int tc_tbl[NUM_CHIP_TYPES][8] = {
+	[SMB345] = {  30000,  40000,  60000,  80000,
+		     100000, 125000, 150000, 200000 },
+	[SMB347] = {  37500,  50000, 100000, 150000,
+		     200000, 250000, 500000, 600000 },
+	[SMB358] = {  30000,  40000,  60000,  80000,
+		     100000, 125000, 150000, 200000 },
 };
 
-/* Input current limit in uA */
-static const unsigned int icl_tbl[] = {
-	300000,
-	500000,
-	700000,
-	900000,
-	1200000,
-	1500000,
-	1800000,
-	2000000,
-	2200000,
-	2500000,
+/*
+ * Input current limit in uA. Repeated trailing values mark the end of the
+ * valid settings of a chip, see current_to_hw().
+ */
+static const unsigned int icl_tbl[NUM_CHIP_TYPES][10] = {
+	[SMB345] = {  300000,  500000,  700000, 1000000, 1500000,
+		     1800000, 2000000, 2000000, 2000000, 2000000 },
+	[SMB347] = {  300000,  500000,  700000,  900000, 1200000,
+		     1500000, 1800000, 2000000, 2200000, 2500000 },
+	[SMB358] = {  300000,  500000,  700000, 1000000, 1200000,
+		     1500000, 1800000, 2000000, 2000000, 2000000 },
 };
 
 /* Charge current compensation in uA */
-static const unsigned int ccc_tbl[] = {
-	250000,
-	700000,
-	900000,
-	1200000,
+static const unsigned int ccc_tbl[NUM_CHIP_TYPES][4] = {
+	[SMB345] = {  200000,  450000,  600000,  900000 },
+	[SMB347] = {  250000,  700000,  900000, 1200000 },
+	[SMB358] = {  200000,  450000,  600000,  900000 },
 };
 
 /* Convert register value to current using lookup table */
@@ -278,15 +280,59 @@ static int hw_to_current(const unsigned int *tbl, size_t size, unsigned int val)
 	return tbl[val];
 }
 
-/* Convert current to register value using lookup table */
+/*
+ * Convert current to register value using lookup table. The table must be
+ * increasing; an entry that does not increase ends the table, so a padded
+ * table never selects a register value past the last valid setting.
+ */
 static int current_to_hw(const unsigned int *tbl, size_t size, unsigned int val)
 {
 	size_t i;
 
-	for (i = 0; i < size; i++)
+	for (i = 0; i < size; i++) {
 		if (val < tbl[i])
 			break;
+		if (i > 0 && tbl[i] <= tbl[i - 1])
+			break;
+	}
 	return i > 0 ? i - 1 : -EINVAL;
+}
+
+/*
+ * Float voltage register encoding. 3.50 V to 4.34 V are 20 mV steps from
+ * 0x00. The SMB358 inserts 4.35 V at 0x2b and continues in 20 mV steps from
+ * 4.36 V at 0x2c (SMB358 register map as used by the Samsung SM-T210 vendor
+ * kernel, smb358_get_float_voltage_data()).
+ */
+static unsigned int smb347_float_voltage_to_hw(struct smb347_charger *smb,
+					       unsigned int uv)
+{
+	uv = clamp_val(uv, 3500000, 4500000);
+
+	if (smb->id == SMB358 && uv >= 4350000) {
+		if (uv < 4360000)
+			return 0x2b;
+		return (uv - 3500000) / 20000 + 1;
+	}
+
+	return (uv - 3500000) / 20000;
+}
+
+static unsigned int smb347_float_voltage_from_hw(struct smb347_charger *smb,
+						 unsigned int val)
+{
+	if (smb->id == SMB358) {
+		if (val > 0x33)
+			val = 0x33;
+		if (val == 0x2b)
+			return 4350000;
+		if (val > 0x2b)
+			return 3500000 + (val - 1) * 20000;
+	} else if (val > 0x3d) {
+		val = 0x3d;
+	}
+
+	return 3500000 + val * 20000;
 }
 
 /**
@@ -422,10 +468,11 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 
 static int smb347_set_charge_current(struct smb347_charger *smb)
 {
+	unsigned int id = smb->id;
 	int ret;
 
 	if (smb->max_charge_current) {
-		ret = current_to_hw(fcc_tbl, ARRAY_SIZE(fcc_tbl),
+		ret = current_to_hw(fcc_tbl[id], ARRAY_SIZE(fcc_tbl[id]),
 				    smb->max_charge_current);
 		if (ret < 0)
 			return ret;
@@ -438,7 +485,7 @@ static int smb347_set_charge_current(struct smb347_charger *smb)
 	}
 
 	if (smb->pre_charge_current) {
-		ret = current_to_hw(pcc_tbl, ARRAY_SIZE(pcc_tbl),
+		ret = current_to_hw(pcc_tbl[id], ARRAY_SIZE(pcc_tbl[id]),
 				    smb->pre_charge_current);
 		if (ret < 0)
 			return ret;
@@ -451,7 +498,7 @@ static int smb347_set_charge_current(struct smb347_charger *smb)
 	}
 
 	if (smb->termination_current) {
-		ret = current_to_hw(tc_tbl, ARRAY_SIZE(tc_tbl),
+		ret = current_to_hw(tc_tbl[id], ARRAY_SIZE(tc_tbl[id]),
 				    smb->termination_current);
 		if (ret < 0)
 			return ret;
@@ -467,10 +514,34 @@ static int smb347_set_charge_current(struct smb347_charger *smb)
 
 static int smb347_set_current_limits(struct smb347_charger *smb)
 {
+	unsigned int id = smb->id;
 	int ret;
 
+	/*
+	 * The SMB358 has a single input whose current limit lives in the
+	 * upper nibble (the SMB347 DC field); the lower nibble holds the
+	 * charge inhibit settings and must not be touched.
+	 */
+	if (id == SMB358) {
+		unsigned int limit = smb->usb_hc_current_limit;
+
+		if (!limit)
+			limit = smb->mains_current_limit;
+		if (!limit)
+			return 0;
+
+		ret = current_to_hw(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]),
+				    limit);
+		if (ret < 0)
+			return ret;
+
+		return regmap_update_bits(smb->regmap, CFG_CURRENT_LIMIT,
+					  CFG_CURRENT_LIMIT_DC_MASK,
+					  ret << CFG_CURRENT_LIMIT_DC_SHIFT);
+	}
+
 	if (smb->mains_current_limit) {
-		ret = current_to_hw(icl_tbl, ARRAY_SIZE(icl_tbl),
+		ret = current_to_hw(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]),
 				    smb->mains_current_limit);
 		if (ret < 0)
 			return ret;
@@ -483,7 +554,7 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 	}
 
 	if (smb->usb_hc_current_limit) {
-		ret = current_to_hw(icl_tbl, ARRAY_SIZE(icl_tbl),
+		ret = current_to_hw(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]),
 				    smb->usb_hc_current_limit);
 		if (ret < 0)
 			return ret;
@@ -516,11 +587,7 @@ static int smb347_set_voltage_limits(struct smb347_charger *smb)
 	}
 
 	if (smb->max_charge_voltage) {
-		ret = smb->max_charge_voltage;
-
-		/* uV */
-		ret = clamp_val(ret, 3500000, 4500000) - 3500000;
-		ret /= 20000;
+		ret = smb347_float_voltage_to_hw(smb, smb->max_charge_voltage);
 
 		ret = regmap_update_bits(smb->regmap, CFG_FLOAT_VOLTAGE,
 					 CFG_FLOAT_VOLTAGE_FLOAT_MASK, ret);
@@ -533,6 +600,7 @@ static int smb347_set_voltage_limits(struct smb347_charger *smb)
 
 static int smb347_set_temp_limits(struct smb347_charger *smb)
 {
+	unsigned int id = smb->id;
 	bool enable_therm_monitor = false;
 	int ret = 0;
 	int val;
@@ -657,7 +725,7 @@ static int smb347_set_temp_limits(struct smb347_charger *smb)
 	}
 
 	if (smb->charge_current_compensation) {
-		val = current_to_hw(ccc_tbl, ARRAY_SIZE(ccc_tbl),
+		val = current_to_hw(ccc_tbl[id], ARRAY_SIZE(ccc_tbl[id]),
 				    smb->charge_current_compensation);
 		if (val < 0)
 			return val;
@@ -941,6 +1009,7 @@ static int smb347_irq_init(struct smb347_charger *smb,
  */
 static int get_const_charge_current(struct smb347_charger *smb)
 {
+	unsigned int id = smb->id;
 	int ret, intval;
 	unsigned int v;
 
@@ -956,10 +1025,12 @@ static int get_const_charge_current(struct smb347_charger *smb)
 	 * and we can detect which table to use from bit 5.
 	 */
 	if (v & 0x20) {
-		intval = hw_to_current(fcc_tbl, ARRAY_SIZE(fcc_tbl), v & 7);
+		intval = hw_to_current(fcc_tbl[id],
+				       ARRAY_SIZE(fcc_tbl[id]), v & 7);
 	} else {
 		v >>= 3;
-		intval = hw_to_current(pcc_tbl, ARRAY_SIZE(pcc_tbl), v & 7);
+		intval = hw_to_current(pcc_tbl[id],
+				       ARRAY_SIZE(pcc_tbl[id]), v & 7);
 	}
 
 	return intval;
@@ -971,8 +1042,8 @@ static int get_const_charge_current(struct smb347_charger *smb)
  */
 static int get_const_charge_voltage(struct smb347_charger *smb)
 {
-	int ret, intval;
 	unsigned int v;
+	int ret;
 
 	if (!smb347_is_ps_online(smb))
 		return -ENODATA;
@@ -981,13 +1052,8 @@ static int get_const_charge_voltage(struct smb347_charger *smb)
 	if (ret < 0)
 		return ret;
 
-	v &= STAT_A_FLOAT_VOLTAGE_MASK;
-	if (v > 0x3d)
-		v = 0x3d;
-
-	intval = 3500000 + v * 20000;
-
-	return intval;
+	return smb347_float_voltage_from_hw(smb,
+					    v & STAT_A_FLOAT_VOLTAGE_MASK);
 }
 
 static bool smb347_psy_online(struct smb347_charger *smb,
@@ -1273,6 +1339,7 @@ static int smb347_probe(struct i2c_client *client,
 	if (!smb)
 		return -ENOMEM;
 	smb->dev = &client->dev;
+	smb->id = id->driver_data;
 	mutex_init(&smb->lock);
 	i2c_set_clientdata(client, smb);
 
@@ -1336,13 +1403,17 @@ static int smb347_remove(struct i2c_client *client)
 }
 
 static const struct i2c_device_id smb347_id[] = {
-	{ "smb347", 0 },
+	{ "smb345", SMB345 },
+	{ "smb347", SMB347 },
+	{ "smb358", SMB358 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, smb347_id);
 
 static const struct of_device_id smb3xx_of_match[] = {
+	{ .compatible = "summit,smb345" },
 	{ .compatible = "summit,smb347" },
+	{ .compatible = "summit,smb358" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, smb3xx_of_match);
