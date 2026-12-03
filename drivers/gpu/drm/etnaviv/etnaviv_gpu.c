@@ -25,7 +25,7 @@
 static bool goya_scaling(struct etnaviv_gpu *gpu)
 {
 	return IS_ENABLED(CONFIG_DRM_ETNAVIV_GOYA) &&
-	       of_machine_is_compatible("samsung,goyawifi");
+	       of_machine_is_compatible("marvell,pxa988");
 }
 
 #ifndef PHYS_OFFSET

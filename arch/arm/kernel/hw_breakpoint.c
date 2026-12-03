@@ -1124,7 +1124,7 @@ static int __init arch_hw_breakpoint_init(void)
 	 * unhandled undefined-instruction abort before debug_reg_hook is
 	 * registered. Skip hardware breakpoint probing on this machine.
 	 */
-	if (of_machine_is_compatible("samsung,goyawifi")) {
+	if (of_machine_is_compatible("marvell,pxa986")) {
 		pr_info("PXA986 CP14 debug access unavailable; hardware breakpoints disabled\n");
 		return 0;
 	}
