@@ -312,7 +312,7 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 	u32 link_target, link_dwords;
 	bool switch_context = gpu->exec_state != exec_state;
 	unsigned int new_flush_seq = READ_ONCE(gpu->mmu->flush_seq);
-	bool need_flush = gpu->flush_seq != new_flush_seq;
+	bool need_flush = true; /* lt02: MMUv1 faults at boot unless flushed on every submit */
 
 	lockdep_assert_held(&gpu->lock);
 
