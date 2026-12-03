@@ -27,7 +27,23 @@
 		pinctrl-single,drive-strength = <DS_MEDIUM DS_MASK>;
 	};
 
-	/* PCM to the 88PM805 codec (GSSP); the SM-T110 uses I2S on GPIO21-24 */
+	/*
+	 * I2S (SSP1, HiFi) to the 88PM805 SAI1. The vendor board file parks
+	 * these pads as GPIO inputs and emei-dkb.c switches them to AF1 on the
+	 * first HiFi stream (emei_dkb_mfp_init), same as on the SM-T110.
+	 */
+	i2s_pins: i2s-pins {
+		pinctrl-single,pins = <
+			GPIO21 AF1	/* I2S_BITCLK */
+			GPIO22 AF1	/* I2S_SYNC */
+			GPIO23 AF1	/* I2S_DATA_OUT */
+			GPIO24 AF1	/* I2S_SDATA_IN */
+		>;
+		pinctrl-single,bias-pullup = <PULL_NONE PULL_NONE PULL_NONE PULL_MASK>;
+		pinctrl-single,drive-strength = <DS_MEDIUM DS_MASK>;
+	};
+
+	/* PCM (GSSP, voice/BT SCO) to the 88PM805 SAI2; not used yet */
 	gssp_pins: gssp-pins {
 		pinctrl-single,pins = <
 			GPIO25 AF1	/* PCM_CLK */

@@ -367,6 +367,35 @@
 	status = "okay";
 };
 
+/*
+ * HiFi audio: SSP1 (I2S, GPIO21-24) -> 88PM805 SAI1, DMA through the audio
+ * SRAM TDMA (SQU). Same links as the vendor emei-dkb "88pm805 i2s" link;
+ * the clock is MPMU ISCCR1 = 0xea948be2 (44.1 kHz), as in clock-pxa988.c.
+ */
+&ssp1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2s_pins>;
+	status = "okay";
+};
+
+&ssp_dai1 {
+	status = "okay";
+};
+
+&mmp_pcm {
+	status = "okay";
+};
+
+/ {
+	sound: sound@d4050044 {
+		compatible = "marvell,pxa-88pm805-snd-card";
+		reg = <0xd4050044 0x4>;	/* MPMU ISCCR1 */
+		cpu-dai = <&ssp_dai1>;
+		audio-codec = <&pm805>;
+		platform = <&mmp_pcm>;
+	};
+};
+
 &uart1 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart1_pins>;
@@ -500,9 +529,10 @@
 				regulator-max-microvolt = <1500000>;
 			};
 
+			/* Earphone mic bias: board-lt02.c mic_set_power() uses 2.8 V */
 			ldo2: ldo2 {
 				regulator-name = "v_micbias";
-				regulator-min-microvolt = <1700000>;
+				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
 				regulator-boot-on;
 			};
@@ -647,6 +677,18 @@
 		reg = <0x38>;
 		marvell,pmic = <&pmic>;
 		micbias-supply = <&ldo2>;
+		/*
+		 * The 88PM800 reports the jack on its GPIO3 (sec_jack.c reads
+		 * PM800_GPIO_2_3_CNTRL bit 4, not inverted), not on the 88PM822
+		 * status bit used by the SM-T110.
+		 */
+		marvell,jack-det-pmic-gpio3;
+		/*
+		 * Vendor audio_gain_config.xml: speaker VOL_SEL_3 = 0xb7 (step 91),
+		 * headphone VOL_SEL_1/2 = 0xa2 (step 70). Do not allow more.
+		 */
+		marvell,spk-max-volume = <91>;
+		marvell,hp-max-volume = <70>;
 	};
 
 	/*
