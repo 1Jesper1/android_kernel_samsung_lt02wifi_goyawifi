@@ -53,6 +53,14 @@
 			GPIO5  AF0	/* VSYS_OK / CHG_INT */
 			GPIO8  AF0	/* FET_EN */
 			GPIO33 AF0	/* CHG_STAT */
+		>;
+		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
+		pinctrl-single,low-power-mode = <LPM_FLOAT LPM_MASK>;
+	};
+
+	/* STC3115 ALM output (open drain) */
+	fuel_alert_pins: fuel-alert-pins {
+		pinctrl-single,pins = <
 			GPIO95 AF0	/* FUEL_ALERT */
 		>;
 		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
