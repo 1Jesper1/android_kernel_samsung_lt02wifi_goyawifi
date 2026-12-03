@@ -1891,11 +1891,20 @@ mwifiex_parse_single_response_buf(struct mwifiex_private *priv, u8 **bss_info,
 		chan = ieee80211_get_channel(priv->wdev.wiphy, freq);
 
 		if (chan && !(chan->flags & IEEE80211_CHAN_DISABLED)) {
-			bss = cfg80211_inform_bss(priv->wdev.wiphy,
-					    chan, CFG80211_BSS_FTYPE_UNKNOWN,
-					    bssid, timestamp,
-					    cap_info_bitmap, beacon_period,
-					    ie_buf, ie_len, rssi, GFP_ATOMIC);
+			{
+				struct cfg80211_inform_bss data = {
+					.chan = chan,
+					.scan_width = NL80211_BSS_CHAN_WIDTH_20,
+					.signal = rssi,
+					.boottime_ns = ktime_get_boot_ns(),
+				};
+
+				bss = cfg80211_inform_bss_data(priv->wdev.wiphy, &data,
+							       CFG80211_BSS_FTYPE_UNKNOWN,
+							       bssid, timestamp,
+							       cap_info_bitmap, beacon_period,
+							       ie_buf, ie_len, GFP_ATOMIC);
+			}
 			if (bss) {
 				bss_priv = (struct mwifiex_bss_priv *)bss->priv;
 				bss_priv->band = band;

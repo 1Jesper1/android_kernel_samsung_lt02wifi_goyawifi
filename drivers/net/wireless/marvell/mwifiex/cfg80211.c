@@ -2124,10 +2124,20 @@ static int mwifiex_cfg80211_inform_ibss_bss(struct mwifiex_private *priv)
 			ieee80211_channel_to_frequency(bss_info.bss_chan,
 						       band));
 
-	bss = cfg80211_inform_bss(priv->wdev.wiphy, chan,
-				  CFG80211_BSS_FTYPE_UNKNOWN,
-				  bss_info.bssid, 0, WLAN_CAPABILITY_IBSS,
-				  0, ie_buf, ie_len, 0, GFP_KERNEL);
+	{
+		struct cfg80211_inform_bss data = {
+			.chan = chan,
+			.scan_width = NL80211_BSS_CHAN_WIDTH_20,
+			.signal = 0,
+			.boottime_ns = ktime_get_boot_ns(),
+		};
+
+		bss = cfg80211_inform_bss_data(priv->wdev.wiphy, &data,
+					       CFG80211_BSS_FTYPE_UNKNOWN,
+					       bss_info.bssid, 0,
+					       WLAN_CAPABILITY_IBSS, 0,
+					       ie_buf, ie_len, GFP_KERNEL);
+	}
 	if (bss) {
 		cfg80211_put_bss(priv->wdev.wiphy, bss);
 		ether_addr_copy(priv->cfg_bssid, bss_info.bssid);
