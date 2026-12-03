@@ -331,6 +331,13 @@ static int pm80x_rtc_probe(struct platform_device *pdev)
 	/* 1s alarm resolution cannot emulate UIE without rollover races */
 	info->rtc_dev->uie_unsupported = 1;
 
+	/*
+	 * Mark the device wakeup capable before registering: alarmtimer
+	 * only adopts an RTC whose parent may wake the system when the RTC
+	 * is added, and the wakealarm attribute is decided at that point.
+	 */
+	device_init_wakeup(&pdev->dev, 1);
+
 	ret = rtc_register_device(info->rtc_dev);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to register RTC device: %d\n", ret);
@@ -345,8 +352,6 @@ static int pm80x_rtc_probe(struct platform_device *pdev)
 
 	/* remember whether this power up is caused by PMIC RTC or not */
 	info->rtc_dev->dev.platform_data = &pdata->rtc_wakeup;
-
-	device_init_wakeup(&pdev->dev, 1);
 
 	return 0;
 out_rtc:
