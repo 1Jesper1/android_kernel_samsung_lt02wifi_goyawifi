@@ -801,7 +801,7 @@
 		};
 	};
 
-	/* Same SoC and BUCK1 rail as the SM-T110; M0 keeps to the two lower OPPs */
+	/* Same SoC and BUCK1 rail as the SM-T110; upper OPPs use the vendor's worst-case 986 Ax SVC voltages */
 	cpu_opp_table: opp-table-cpu {
 		compatible = "operating-points-v2";
 		opp-shared;
@@ -815,6 +815,18 @@
 		opp-624000000 {
 			opp-hz = /bits/ 64 <624000000>;
 			opp-microvolt = <1175000 1175000 1400000>;
+			clock-latency-ns = <100000>;
+		};
+
+		opp-1066000000 {
+			opp-hz = /bits/ 64 <1066000000>;
+			opp-microvolt = <1275000 1275000 1400000>;
+			clock-latency-ns = <100000>;
+		};
+
+		opp-1204666667 {
+			opp-hz = /bits/ 64 <1204666667>;
+			opp-microvolt = <1350000 1350000 1400000>;
 			clock-latency-ns = <100000>;
 		};
 	};
