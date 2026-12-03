@@ -130,7 +130,22 @@
 		};
 	};
 
-	/* TSP_LDO_ON: GPIO96 on board rev 0.1 and later (rev 0.0: GPIO20) */
+	/*
+	 * Touch LDO enable. The vendor kernel picks GPIO20 on board rev 0.0 and
+	 * GPIO96 on rev 0.1+ (board-lt02.c, system_rev). The rev 0.1+ pin tables
+	 * still label GPIO20 TSP_LDO_ON, so enabling GPIO20 and then GPIO96
+	 * powers the controller on every revision without reading system_rev.
+	 */
+	tsp_ldo_rev0: regulator-tsp-rev0 {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_ldo_en_rev0";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio 20 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
 	tsp_ldo: regulator-tsp {
 		compatible = "regulator-fixed";
 		regulator-name = "tsp_3v3";
@@ -138,6 +153,7 @@
 		regulator-max-microvolt = <3300000>;
 		gpio = <&gpio 96 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		vin-supply = <&tsp_ldo_rev0>;
 		startup-delay-us = <15000>;
 		regulator-boot-on;
 	};
