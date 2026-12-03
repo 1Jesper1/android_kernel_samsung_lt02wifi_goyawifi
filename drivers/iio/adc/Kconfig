@@ -946,11 +946,12 @@ config XILINX_XADC
 	  xilinx-xadc.
 
 config 88PM822_GPADC
-	tristate "Marvell 88PM822 GPADC driver"
+	tristate "Marvell 88PM822/88PM800 GPADC driver"
 	depends on MFD_88PM800
 	help
 	  Say yes here to enable support for the Marvell 88PM822 PMIC
-	  general-purpose ADC (VBAT and GPADC2/GPADC3 channels).
+	  general-purpose ADC (VBAT and GPADC2/GPADC3 channels) and the
+	  88PM800 GPADC0..GPADC3 channels.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called 88pm822-gpadc.

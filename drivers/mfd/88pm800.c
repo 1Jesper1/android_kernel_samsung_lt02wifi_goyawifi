@@ -193,6 +193,14 @@ static const struct mfd_cell pm822_gpadc_devs[] = {
 	},
 };
 
+static const struct mfd_cell pm800_gpadc_devs[] = {
+	{
+	 .name = "88pm800-gpadc",
+	 .of_compatible = "marvell,88pm800-gpadc",
+	 .id = -1,
+	},
+};
+
 static const struct regmap_irq pm800_irqs[] = {
 	/* INT0 */
 	[PM800_IRQ_ONKEY] = {
@@ -763,6 +771,15 @@ static int device_800_init(struct pm80x_chip *chip,
 	if (chip->type == CHIP_PM822) {
 		ret = mfd_add_devices(chip->dev, 0, &pm822_gpadc_devs[0],
 				      ARRAY_SIZE(pm822_gpadc_devs), NULL, 0,
+				      NULL);
+		if (ret) {
+			dev_err(chip->dev, "Failed to add gpadc subdev\n");
+			goto out;
+		}
+	} else {
+		/* The GPADC driver binds only to a DT node, see its probe. */
+		ret = mfd_add_devices(chip->dev, 0, &pm800_gpadc_devs[0],
+				      ARRAY_SIZE(pm800_gpadc_devs), NULL, 0,
 				      NULL);
 		if (ret) {
 			dev_err(chip->dev, "Failed to add gpadc subdev\n");
