@@ -48,6 +48,14 @@ Optional properties not present in the mainline binding:
 - summit,disable-thermistor-monitor: disable the battery thermistor monitor,
   for boards whose battery NTC is not connected to the charger THERM pin.
   Temperature limits are then not programmed.
+- summit,charge-end-threshold-percent: battery capacity at which charging is
+  paused (battery charge limit), 0 to 100. Default 100 (no limit).
+- summit,charge-start-threshold-percent: battery capacity below which paused
+  charging resumes, 0 to 100. Default: the end threshold.
+  The charge limit follows the capacity of the battery-type power supply
+  (fuel gauge) and needs <SMB3XX_CHG_ENABLE_SW>. Both thresholds can be
+  changed at runtime through the charge_control_start_threshold and
+  charge_control_end_threshold power supply properties.
 
 Valid current values:
 - SMB347:

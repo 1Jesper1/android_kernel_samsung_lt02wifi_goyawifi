@@ -178,6 +178,14 @@
  * @edev: extcon device reporting the charger type on the USB input
  * @extcon_nb: notifier for @edev
  * @extcon_work: applies the USB input mode selected from @edev
+ * @charge_start_threshold: battery capacity (%) below which charging
+ *			    resumes when the charge limit is active
+ * @charge_end_threshold: battery capacity (%) at which charging stops,
+ *			  100 disables the charge limit
+ * @charge_limited: charging is held off by the charge limit
+ * @battery_capacity: last capacity reported by a battery supply, or -1
+ * @psy_nb: power supply notifier used to follow the battery capacity
+ * @limit_work: re-evaluates the charge limit
  *
  * @use_main, @use_usb, and @use_usb_otg are means to enable/disable
  * hardware support for these. This is useful when we want to have for
@@ -230,6 +238,13 @@ struct smb347_charger {
 	struct extcon_dev	*edev;
 	struct notifier_block	extcon_nb;
 	struct work_struct	extcon_work;
+
+	unsigned int		charge_start_threshold;
+	unsigned int		charge_end_threshold;
+	bool			charge_limited;
+	int			battery_capacity;
+	struct notifier_block	psy_nb;
+	struct work_struct	limit_work;
 };
 
 enum smb_charger_chipid {
@@ -467,7 +482,13 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	 * disable or enable the charging. We do it manually because it
 	 * depends on how the platform has configured the valid inputs.
 	 */
-	if (smb347_is_ps_online(smb)) {
+	bool limited;
+
+	mutex_lock(&smb->lock);
+	limited = smb->charge_limited;
+	mutex_unlock(&smb->lock);
+
+	if (smb347_is_ps_online(smb) && !limited) {
 		ret = smb347_charging_enable(smb);
 		if (ret < 0)
 			dev_err(smb->dev, "failed to enable charging\n");
@@ -967,6 +988,93 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	return handled ? IRQ_HANDLED : IRQ_NONE;
 }
 
+/*
+ * Battery charge limit: stop charging once the battery capacity reaches
+ * @charge_end_threshold and resume below @charge_start_threshold. The input
+ * stays enabled, so the system keeps running from the charger.
+ */
+static void smb347_limit_work(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
+						  limit_work);
+	unsigned int start, end;
+	bool limited, changed;
+	int capacity;
+
+	mutex_lock(&smb->lock);
+	end = smb->charge_end_threshold;
+	start = min(smb->charge_start_threshold, end);
+	capacity = smb->battery_capacity;
+	limited = smb->charge_limited;
+
+	if (end >= 100 || capacity < 0)
+		limited = false;
+	else if (capacity >= end)
+		limited = true;
+	else if (capacity < start)
+		limited = false;
+
+	changed = limited != smb->charge_limited;
+	smb->charge_limited = limited;
+	mutex_unlock(&smb->lock);
+
+	if (!changed)
+		return;
+
+	dev_info(smb->dev, "charge limit %s at %d%%\n",
+		 limited ? "reached, charging paused" : "released", capacity);
+	smb347_start_stop_charging(smb);
+	smb347_supplies_changed(smb);
+}
+
+static int smb347_psy_notifier(struct notifier_block *nb,
+			       unsigned long event, void *data)
+{
+	struct smb347_charger *smb = container_of(nb, struct smb347_charger,
+						  psy_nb);
+	struct power_supply *psy = data;
+	union power_supply_propval val;
+	bool active;
+
+	if (event != PSY_EVENT_PROP_CHANGED ||
+	    psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+		return NOTIFY_DONE;
+
+	mutex_lock(&smb->lock);
+	active = smb->charge_end_threshold < 100 || smb->charge_limited;
+	mutex_unlock(&smb->lock);
+	if (!active)
+		return NOTIFY_DONE;
+
+	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val))
+		return NOTIFY_DONE;
+
+	mutex_lock(&smb->lock);
+	smb->battery_capacity = val.intval;
+	mutex_unlock(&smb->lock);
+
+	schedule_work(&smb->limit_work);
+	return NOTIFY_OK;
+}
+
+static void smb347_limit_cleanup(void *data)
+{
+	struct smb347_charger *smb = data;
+
+	power_supply_unreg_notifier(&smb->psy_nb);
+	cancel_work_sync(&smb->limit_work);
+}
+
+static int smb347_limit_init(struct smb347_charger *smb)
+{
+	INIT_WORK(&smb->limit_work, smb347_limit_work);
+	smb->psy_nb.notifier_call = smb347_psy_notifier;
+	smb->battery_capacity = -1;
+
+	return devm_add_action_or_reset(smb->dev, smb347_limit_cleanup, smb) ?:
+	       power_supply_reg_notifier(&smb->psy_nb);
+}
+
 static void smb347_extcon_work(struct work_struct *work)
 {
 	struct smb347_charger *smb = container_of(work, struct smb347_charger,
@@ -1287,11 +1395,61 @@ static int smb347_get_property(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		mutex_lock(&smb->lock);
+		val->intval = smb->charge_start_threshold;
+		mutex_unlock(&smb->lock);
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		mutex_lock(&smb->lock);
+		val->intval = smb->charge_end_threshold;
+		mutex_unlock(&smb->lock);
+		break;
+
 	default:
 		return -EINVAL;
 	}
 
 	return 0;
+}
+
+static int smb347_set_property(struct power_supply *psy,
+			       enum power_supply_property prop,
+			       const union power_supply_propval *val)
+{
+	struct smb347_charger *smb = power_supply_get_drvdata(psy);
+
+	if (val->intval < 0 || val->intval > 100)
+		return -EINVAL;
+
+	/* The limit needs software control of the charge enable. */
+	if (smb->enable_control != SMB3XX_CHG_ENABLE_SW)
+		return -EOPNOTSUPP;
+
+	mutex_lock(&smb->lock);
+	switch (prop) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		smb->charge_start_threshold = val->intval;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		smb->charge_end_threshold = val->intval;
+		break;
+	default:
+		mutex_unlock(&smb->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&smb->lock);
+
+	schedule_work(&smb->limit_work);
+	return 0;
+}
+
+static int smb347_property_is_writeable(struct power_supply *psy,
+					enum power_supply_property prop)
+{
+	return prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 static enum power_supply_property smb347_properties[] = {
@@ -1300,6 +1458,8 @@ static enum power_supply_property smb347_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static bool smb347_volatile_reg(struct device *dev, unsigned int reg)
@@ -1388,6 +1548,16 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 
 	smb->disable_therm_monitor =
 		device_property_read_bool(dev, "summit,disable-thermistor-monitor");
+
+	/* Battery charge limit, disabled (100%) unless given */
+	smb->charge_end_threshold = 100;
+	device_property_read_u32(dev, "summit,charge-end-threshold-percent",
+				 &smb->charge_end_threshold);
+	smb->charge_end_threshold = min(smb->charge_end_threshold, 100U);
+	smb->charge_start_threshold = smb->charge_end_threshold;
+	device_property_read_u32(dev, "summit,charge-start-threshold-percent",
+				 &smb->charge_start_threshold);
+	smb->charge_start_threshold = min(smb->charge_start_threshold, 100U);
 }
 
 static int smb347_get_battery_info(struct smb347_charger *smb)
@@ -1434,6 +1604,8 @@ static const struct power_supply_desc smb347_mains_desc = {
 	.name		= "smb347-mains",
 	.type		= POWER_SUPPLY_TYPE_MAINS,
 	.get_property	= smb347_get_property,
+	.set_property	= smb347_set_property,
+	.property_is_writeable = smb347_property_is_writeable,
 	.properties	= smb347_properties,
 	.num_properties	= ARRAY_SIZE(smb347_properties),
 };
@@ -1442,6 +1614,8 @@ static const struct power_supply_desc smb347_usb_desc = {
 	.name		= "smb347-usb",
 	.type		= POWER_SUPPLY_TYPE_USB,
 	.get_property	= smb347_get_property,
+	.set_property	= smb347_set_property,
+	.property_is_writeable = smb347_property_is_writeable,
 	.properties	= smb347_properties,
 	.num_properties	= ARRAY_SIZE(smb347_properties),
 };
@@ -1491,6 +1665,10 @@ static int smb347_probe(struct i2c_client *client,
 		return ret;
 
 	ret = smb347_extcon_init(smb);
+	if (ret)
+		return ret;
+
+	ret = smb347_limit_init(smb);
 	if (ret)
 		return ret;
 
