@@ -2,7 +2,13 @@ QuickLogic VX5B3D MIPI DSI to LVDS Bridge
 =========================================
 
 Required properties:
-- compatible: "quicklogic,vx5b3d"
+- compatible: "quicklogic,vx5b3d", optionally preceded by a board specific
+  compatible that selects the LVDS clock dependent part of the init sequence
+  and the backlight PWM range:
+    "samsung,lt02-vx5b3d" - Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210),
+                            48.19 MHz LVDS clock
+  Without a board specific compatible the Samsung Galaxy Tab 3 7.0 (SM-T110)
+  configuration (48.05 MHz LVDS clock) is used.
 - reg: I2C slave address (0x64).
 - vdd12-supply: Regulator supplying the 1.2V core rail.
 - vdd18-supply: Regulator supplying the 1.8V IO rail.
@@ -10,6 +16,41 @@ Required properties:
   panel output).
 
 Optional properties:
+- vdd33-supply: Regulator supplying the 3.3V LVDS TX rail, switched together
+  with enable-gpios.
 - enable-gpios: GPIO specifier for the 3.3V bridge LVDS TX power enable pin.
 - reset-gpios: GPIO specifier for the active-low reset pin.
-- backlight-enable-gpios: GPIO specifier for the RT8511B LED boost enable pin.
+- backlight-enable-gpios: GPIO specifier for the LED boost enable pin
+  (RT8511B on SM-T110). The bridge PWM output drives the boost converter's
+  dimming input and is exposed as a backlight device.
+
+Example:
+
+	bridge@64 {
+		compatible = "samsung,lt02-vx5b3d", "quicklogic,vx5b3d";
+		reg = <0x64>;
+		vdd12-supply = <&ldo16>;
+		vdd18-supply = <&ldo17>;
+		vdd33-supply = <&ldo14>;
+		reset-gpios = <&gpio 18 GPIO_ACTIVE_LOW>;
+		backlight-enable-gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				bridge_in_dsi: endpoint {
+					remote-endpoint = <&dsi_out_bridge>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				bridge_out_lvds: endpoint {
+					remote-endpoint = <&panel_in_lvds>;
+				};
+			};
+		};
+	};
