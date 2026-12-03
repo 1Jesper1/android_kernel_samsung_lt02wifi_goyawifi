@@ -142,6 +142,11 @@ static struct platform_driver pxa988_thermal_driver = {
 	.driver = {
 		.name = "pxa988-thermal",
 		.of_match_table = pxa988_thermal_of_match,
+		/*
+		 * probe() sleeps 2 s while the DROTS sensor settles; probe
+		 * asynchronously so the rest of kernel init runs meanwhile.
+		 */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = pxa988_thermal_probe,
 };
