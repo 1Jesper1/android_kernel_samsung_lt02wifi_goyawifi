@@ -29,6 +29,7 @@
 #include <dt-bindings/thermal/thermal.h>
 #include "pxa988.dtsi"
 #include "pxa986-samsung-lt02wifi-pins.dtsi"
+#include <dt-bindings/power/summit,smb347-charger.h>
 
 / {
 	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
@@ -512,15 +513,27 @@
 		micbias-supply = <&ldo2>;
 	};
 
-	/* TODO(lt02): smb347-charger in 4.19 lacks the SMB358 ID */
+	/*
+	 * Values from the vendor board-lt02-battery.c (mains: 1800 mA input,
+	 * 2000 mA fast charge, 200 mA termination, 4.2 V float) and
+	 * smb358_charger.c (450 mA pre-charge, I2C charge enable, thermistor
+	 * monitor off because the battery NTC is read by the PMIC).
+	 * GPIO5 (VSYS_OK/CHG_INT) toggles on input attach and detach; the vendor
+	 * kernel requested it on both edges.
+	 */
 	charger: charger@6a {
 		compatible = "summit,smb358";
 		reg = <0x6a>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&battery_pins>;
 		interrupt-parent = <&gpio>;
-		interrupts = <5 IRQ_TYPE_EDGE_FALLING>;
-		status = "disabled";
+		interrupts = <5 IRQ_TYPE_EDGE_BOTH>;
+		extcon = <&muic>;
+		monitored-battery = <&battery>;
+		summit,enable-usb-charging;
+		summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
+		summit,usb-current-limit-microamp = <1800000>;
+		summit,disable-thermistor-monitor;
 	};
 };
 
@@ -676,4 +689,16 @@
 &cpu1 {
 	operating-points-v2 = <&cpu_opp_table>;
 	cpu-supply = <&buck1>;
+};
+
+/ {
+	/* 4000 mAh Li-ion pack (vendor stc3115_battery_data Cnom) */
+	battery: battery-cell {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4000000>;
+		precharge-current-microamp = <450000>;
+		charge-term-current-microamp = <200000>;
+		constant_charge_current_max_microamp = <2000000>;
+		constant_charge_voltage_max_microvolt = <4200000>;
+	};
 };
