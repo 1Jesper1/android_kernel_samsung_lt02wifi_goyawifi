@@ -462,10 +462,16 @@ static void pm800_poweroff(void)
  */
 #define PM800_REBOOT_FLAG_REG	0xef
 #define PM800_REBOOT_INTENDED	BIT(1)
+/* "download" request, bits 7:4 of the flag register; S-Boot clears it */
+#define PM800_REBOOT_DL_MASK	0xf0
+#define PM800_REBOOT_DL		0xa0
+/* "recovery" request in the boot reason register (Samsung's FULL_RESET) */
+#define PM800_BOOT_BY_RECOVERY	0x20
 
 static int pm800_reboot_notify(struct notifier_block *nb,
 			       unsigned long action, void *data)
 {
+	const char *cmd = data;
 	int ret;
 
 	if (action == SYS_POWER_OFF)
@@ -475,6 +481,20 @@ static int pm800_reboot_notify(struct notifier_block *nb,
 				 PM800_REBOOT_INTENDED, PM800_REBOOT_INTENDED);
 	if (ret)
 		pr_err("88pm800: cannot set reboot flag (%d)\n", ret);
+
+	if (!cmd)
+		return NOTIFY_DONE;
+
+	/* where S-Boot should go next, as Samsung's kernel_restart() does */
+	ret = 0;
+	if (!strncmp(cmd, "recovery", 8))
+		ret = regmap_write(pm800_off_map, PM800_BOOT_REASON_REG,
+				   PM800_BOOT_BY_RECOVERY);
+	else if (!strcmp(cmd, "download") || !strcmp(cmd, "bootloader"))
+		ret = regmap_update_bits(pm800_off_map, PM800_REBOOT_FLAG_REG,
+					 PM800_REBOOT_DL_MASK, PM800_REBOOT_DL);
+	if (ret)
+		pr_err("88pm800: cannot set reboot target '%s' (%d)\n", cmd, ret);
 	return NOTIFY_DONE;
 }
 
