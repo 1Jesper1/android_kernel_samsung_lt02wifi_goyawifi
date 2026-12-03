@@ -102,18 +102,16 @@
 		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
 	};
 
-	/* Zinitix BT532 sits on a bit-banged bus here, not on TWSI1 as on the SM-T110 */
-	i2c_touch_pins: i2c-touch-pins {
+	/* INT is released by the controller only; vendor uses MFP_PULL_HIGH */
+	touch_int_pins: touch-int-pins {
 		pinctrl-single,pins = <
-			GPIO16 AF0	/* TSP_SCL */
-			GPIO17 AF0	/* TSP_SDA */
+			GPIO94 AF0	/* TSP_INT */
 		>;
 		pinctrl-single,bias-pullup = <PULL_UP PULL_UP PULL_NONE PULL_MASK>;
 	};
 
 	touch_pins: touch-pins {
 		pinctrl-single,pins = <
-			GPIO94 AF0	/* TSP_INT */
 			GPIO20 AF0	/* TSP_LDO_ON (board rev 0.0, still labelled on 0.1+) */
 			GPIO96 AF0	/* TSP_LDO_ON (board rev 0.1+) */
 		>;
