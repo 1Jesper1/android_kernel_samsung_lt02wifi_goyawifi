@@ -11,6 +11,7 @@
 #include <linux/mfd/88pm80x.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -29,6 +30,12 @@
 #define PM822_CLASS_D_CTRL		0x48
 #define PM822_CLASS_D_MISC1		0x61
 #define PM822_CLASS_D_MISC2		0x62
+
+/* 88PM800: jack L-detect on PMIC GPIO3 (vendor sec_jack.c) */
+#define PM800_GPIO_2_3_CTRL		0x31
+#define PM800_GPIO3_VAL			BIT(4)
+
+#define PM805_VOL_STEPS			91
 
 enum pm805_mic_source {
 	PM805_MIC_BUILTIN = 0,
@@ -54,7 +61,10 @@ struct pm805_priv {
 	bool spk_switch;
 	bool hp_switch;
 	bool jack_plugged;
+	bool jack_det_gpio3;
 
+	unsigned int spk_max;
+	unsigned int hp_max;
 	unsigned int spk_vol;
 	unsigned int hp_vol;
 	unsigned int mic_gain;
@@ -617,8 +627,9 @@ static int pm805_spk_vol_put(struct snd_kcontrol *kcontrol,
 	long val = ucontrol->value.integer.value[0];
 	int ret = 0, changed;
 
-	if (val < 0 || val > 91)
+	if (val < 0 || val > PM805_VOL_STEPS)
 		return -EINVAL;
+	val = min_t(long, val, pm805->spk_max);
 
 	mutex_lock(&pm805->lock);
 	changed = pm805->spk_vol != val;
@@ -682,8 +693,9 @@ static int pm805_hp_vol_put(struct snd_kcontrol *kcontrol,
 	long val = ucontrol->value.integer.value[0];
 	int ret = 0, changed;
 
-	if (val < 0 || val > 91)
+	if (val < 0 || val > PM805_VOL_STEPS)
 		return -EINVAL;
+	val = min_t(long, val, pm805->hp_max);
 
 	mutex_lock(&pm805->lock);
 	changed = pm805->hp_vol != val;
@@ -851,11 +863,18 @@ int pm805_jack_get_state(struct snd_soc_component *component)
 	if (!pm805->pmic_regmap)
 		return 0;
 
-	ret = regmap_read(pm805->pmic_regmap, PM822_HEADSET_DET_STS, &val);
-	if (ret)
-		return ret;
-
-	plugged = !!(val & BIT(7));
+	if (pm805->jack_det_gpio3) {
+		ret = regmap_read(pm805->pmic_regmap, PM800_GPIO_2_3_CTRL, &val);
+		if (ret)
+			return ret;
+		plugged = !!(val & PM800_GPIO3_VAL);
+	} else {
+		ret = regmap_read(pm805->pmic_regmap, PM822_HEADSET_DET_STS,
+				  &val);
+		if (ret)
+			return ret;
+		plugged = !!(val & BIT(7));
+	}
 
 	mutex_lock(&pm805->lock);
 	if (pm805->jack_plugged != plugged) {
@@ -889,6 +908,7 @@ static int pm805_codec_probe(struct platform_device *pdev)
 	struct pm80x_chip *chip = dev_get_drvdata(pdev->dev.parent);
 	struct pm805_priv *pm805;
 	struct regulator *micbias;
+	struct device_node *np;
 
 	if (!chip || !chip->regmap)
 		return -EPROBE_DEFER;
@@ -911,8 +931,19 @@ static int pm805_codec_probe(struct platform_device *pdev)
 	pm805->micbias = micbias;
 	pm805->spk_switch = true;
 	pm805->hp_switch = true;
-	pm805->spk_vol = 55;
-	pm805->hp_vol = 31;
+
+	np = pdev->dev.parent->of_node;
+	pm805->jack_det_gpio3 = of_property_read_bool(np,
+					"marvell,jack-det-pmic-gpio3");
+	pm805->spk_max = PM805_VOL_STEPS;
+	pm805->hp_max = PM805_VOL_STEPS;
+	of_property_read_u32(np, "marvell,spk-max-volume", &pm805->spk_max);
+	of_property_read_u32(np, "marvell,hp-max-volume", &pm805->hp_max);
+	pm805->spk_max = min_t(unsigned int, pm805->spk_max, PM805_VOL_STEPS);
+	pm805->hp_max = min_t(unsigned int, pm805->hp_max, PM805_VOL_STEPS);
+
+	pm805->spk_vol = min_t(unsigned int, 55, pm805->spk_max);
+	pm805->hp_vol = min_t(unsigned int, 31, pm805->hp_max);
 	pm805->mic_gain = 13;
 	mutex_init(&pm805->lock);
 
