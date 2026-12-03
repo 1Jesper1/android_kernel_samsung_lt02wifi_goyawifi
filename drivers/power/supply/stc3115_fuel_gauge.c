@@ -114,6 +114,9 @@
 #define STC3115_DEF_RSENSE_UOHM		10000
 #define STC3115_DEF_VM_CNF		321
 
+/* pack plus path resistance, estimated from the voltage sag on lt02wifi */
+#define STC3115_RINT_MOHM		300
+
 #define STC3115_POLL_MS			5000
 
 #define STC3115_NTEMP			7
@@ -682,7 +685,7 @@ static void stc3115_mm_fsm(struct stc3115 *gg)
 
 static int stc3115_update(struct stc3115 *gg)
 {
-	int ret;
+	int ret, v;
 
 	ret = stc3115_read_data(gg);
 	if (ret)
@@ -756,12 +759,19 @@ static int stc3115_update(struct stc3115 *gg)
 	} else {
 		gg->soc = stc3115_compensate_soc(gg, gg->soc, gg->temp);
 
-		/* fade out the last 200 mV above the cut-off voltage */
-		if (gg->avg_voltage < gg->app_min_mv && gg->soc < 100) {
+		/*
+		 * Fade out the last 200 mV above the cut-off voltage. Add back
+		 * the drop caused by the discharge current first: otherwise a
+		 * short load takes the reported capacity close to zero.
+		 */
+		v = gg->avg_voltage;
+		if (!gg->vmode && gg->avg_current < 0)
+			v -= gg->avg_current * STC3115_RINT_MOHM / 1000;
+
+		if (v < gg->app_min_mv && gg->soc < 100) {
 			gg->soc = 0;
-		} else if (gg->avg_voltage < gg->app_min_mv + 200) {
-			gg->soc = gg->soc * (gg->avg_voltage - gg->app_min_mv) /
-				  200;
+		} else if (v < gg->app_min_mv + 200) {
+			gg->soc = gg->soc * (v - gg->app_min_mv) / 200;
 			if (gg->soc < 0)
 				gg->soc = 0;
 		}
@@ -808,7 +818,11 @@ static int stc3115_update(struct stc3115 *gg)
 	gg->valid = true;
 
 	stc3115_ram_put16(gg, STC3115_RAM_HRSOC, gg->hrsoc);
-	gg->ram[STC3115_RAM_SOC] = (gg->soc + 5) / 10;
+	/*
+	 * Save the gauge's own SOC: it is written back into the gauge on the
+	 * next boot, so it must not carry the corrections made above.
+	 */
+	gg->ram[STC3115_RAM_SOC] = min((gg->hrsoc + 256) / 512, 100);
 
 	return stc3115_ram_write(gg);
 }
