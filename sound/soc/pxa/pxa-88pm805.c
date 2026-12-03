@@ -81,10 +81,10 @@ static int pxa_88pm805_hw_params(struct snd_pcm_substream *substream,
 	if (ret < 0)
 		return ret;
 
-	ret = snd_soc_dai_set_tdm_slot(cpu_dai, 3, 3, 2, 16);
-	if (ret < 0)
-		return ret;
-
+	/*
+	 * No SSP network mode: one 32-bit word per frame (as the vendor kernel).
+	 * With two TDM slots the SSP sent 64 bits per frame and played at 2x.
+	 */
 	return snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_I2S |
 				   SND_SOC_DAIFMT_NB_NF |
 				   SND_SOC_DAIFMT_CBS_CFS);

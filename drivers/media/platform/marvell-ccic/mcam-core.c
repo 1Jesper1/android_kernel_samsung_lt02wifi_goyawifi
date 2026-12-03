@@ -805,9 +805,21 @@ static void mcam_ctlr_image(struct mcam_camera *cam)
 	/*
 	 * This field controls the generation of EOF(DVP only)
 	 */
-	if (cam->bus_type != V4L2_MBUS_CSI2)
-		mcam_reg_set_bit(cam, REG_CTRL0,
-				C0_EOF_VSYNC | C0_VEDGE_CTRL);
+	/* the other input may have left DVP bits behind */
+	mcam_reg_clear_bit(cam, REG_CTRL0,
+			C0_VPOL_LOW | C0_EOF_VSYNC | C0_VEDGE_CTRL);
+	if (cam->bus_type != V4L2_MBUS_CSI2) {
+		/*
+		 * Active-low VSYNC (SM-T210 front SR130PC10): the vendor
+		 * kernel sets VPOL_LOW | VEDGE_CTRL instead of EOF_VSYNC.
+		 */
+		if (cam->bus_flags & V4L2_MBUS_VSYNC_ACTIVE_LOW)
+			mcam_reg_set_bit(cam, REG_CTRL0,
+					C0_VPOL_LOW | C0_VEDGE_CTRL);
+		else
+			mcam_reg_set_bit(cam, REG_CTRL0,
+					C0_EOF_VSYNC | C0_VEDGE_CTRL);
+	}
 }
 
 
@@ -950,7 +962,10 @@ static void mcam_ctlr_power_down(struct mcam_camera *cam)
 
 static int __mcam_cam_reset(struct mcam_camera *cam)
 {
-	return sensor_call(cam, core, reset, 0);
+	int ret = sensor_call(cam, core, reset, 0);
+
+	/* reset is optional; the SR352 and SR130PC10 drivers have none */
+	return ret == -ENOIOCTLCMD ? 0 : ret;
 }
 
 /*
@@ -1471,29 +1486,69 @@ static int mcam_vidioc_g_fmt_vid_cap(struct file *filp, void *priv,
 }
 
 /*
- * We only have one input - the sensor - so minimize the nonsense here.
+ * One input per sensor endpoint; only the selected sensor is powered.
  */
+static void mcam_select_input(struct mcam_camera *cam, unsigned int i)
+{
+	struct mcam_input *in = cam->inputs[i];
+
+	cam->input = i;
+	cam->sensor = in->sd;
+	cam->bus_type = in->bus_type;
+	cam->bus_flags = in->bus_flags;
+	if (in->lane)
+		cam->lane = in->lane;
+}
+
 static int mcam_vidioc_enum_input(struct file *filp, void *priv,
 		struct v4l2_input *input)
 {
-	if (input->index != 0)
+	struct mcam_camera *cam = video_drvdata(filp);
+	struct mcam_input *in;
+
+	if (input->index >= MCAM_MAX_INPUTS)
+		return -EINVAL;
+	in = cam->inputs[input->index];
+	if (input->index && !in)
 		return -EINVAL;
 
 	input->type = V4L2_INPUT_TYPE_CAMERA;
-	strcpy(input->name, "Camera");
+	snprintf(input->name, sizeof(input->name), "%s",
+		 in ? in->sd->name : "Camera");
 	return 0;
 }
 
 static int mcam_vidioc_g_input(struct file *filp, void *priv, unsigned int *i)
 {
-	*i = 0;
+	struct mcam_camera *cam = video_drvdata(filp);
+
+	*i = cam->input;
 	return 0;
 }
 
 static int mcam_vidioc_s_input(struct file *filp, void *priv, unsigned int i)
 {
-	if (i != 0)
+	struct mcam_camera *cam = video_drvdata(filp);
+	int ret;
+
+	if (i == cam->input)
+		return 0;
+	if (i >= MCAM_MAX_INPUTS || !cam->inputs[i])
 		return -EINVAL;
+	if (cam->state != S_IDLE || vb2_is_busy(&cam->vb_queue))
+		return -EBUSY;
+
+	mcam_disable_mipi(cam);
+	sensor_call(cam, core, s_power, 0);
+	mcam_select_input(cam, i);
+	mcam_reg_write(cam, REG_CTRL3,
+		       cam->bus_type == V4L2_MBUS_PARALLEL ?
+		       0x4 : cam->ctrl3_csi);
+	ret = sensor_call(cam, core, s_power, 1);
+	if (ret && ret != -ENOIOCTLCMD)
+		return ret;
+	__mcam_cam_reset(cam);
+	mcam_set_config_needed(cam, 1);
 	return 0;
 }
 
@@ -1818,7 +1873,12 @@ static int mccic_notify_bound(struct v4l2_async_notifier *notifier,
 {
 	struct mcam_camera *cam = container_of(notifier, struct mcam_camera, notifier);
 
-	cam->sensor = subdev;
+	struct mcam_input *in = container_of(asd, struct mcam_input, asd);
+
+	in->sd = subdev;
+	cam->inputs[in->index] = in;
+	dev_info(cam->dev, "sensor %s bound as input %u\n", subdev->name,
+		 in->index);
 	return 0;
 }
 
@@ -1831,6 +1891,7 @@ static void mccic_notify_unbind(struct v4l2_async_notifier *notifier,
 	if (video_is_registered(&cam->vdev))
 		video_unregister_device(&cam->vdev);
 	cam->sensor = NULL;
+	memset(cam->inputs, 0, sizeof(cam->inputs));
 }
 
 static int mccic_notify_complete(struct v4l2_async_notifier *notifier)
@@ -1838,7 +1899,11 @@ static int mccic_notify_complete(struct v4l2_async_notifier *notifier)
 	struct mcam_camera *cam = container_of(notifier, struct mcam_camera, notifier);
 	int ret;
 
+	if (!cam->inputs[0])
+		return -ENODEV;
+	mcam_select_input(cam, 0);
 	ret = mcam_cam_init(cam);
+	dev_info(cam->dev, "notify complete: cam_init %d\n", ret);
 	if (ret)
 		return ret;
 
@@ -1853,6 +1918,8 @@ static int mccic_notify_complete(struct v4l2_async_notifier *notifier)
 	cam->vdev.queue = &cam->vb_queue;
 	video_set_drvdata(&cam->vdev, cam);
 	ret = video_register_device(&cam->vdev, VFL_TYPE_GRABBER, -1);
+	dev_info(cam->dev, "video_register_device %d (%s)\n", ret,
+		 video_device_node_name(&cam->vdev));
 	if (ret) {
 		mutex_unlock(&cam->s_mutex);
 		return ret;
@@ -1876,6 +1943,18 @@ static int mccic_parse_endpoint(struct device *dev,
 				struct v4l2_fwnode_endpoint *vep,
 				struct v4l2_async_subdev *asd)
 {
+	struct mcam_input *in = container_of(asd, struct mcam_input, asd);
+
+	if (vep->base.id >= MCAM_MAX_INPUTS)
+		return -EINVAL;
+	in->index = vep->base.id;
+	if (vep->bus_type == V4L2_MBUS_PARALLEL) {
+		in->bus_type = V4L2_MBUS_PARALLEL;
+		in->bus_flags = vep->bus.parallel.flags;
+	} else {
+		in->bus_type = V4L2_MBUS_CSI2;
+		in->lane = vep->bus.mipi_csi2.num_data_lanes;
+	}
 	return 0;
 }
 
@@ -1932,10 +2011,12 @@ int mccic_register(struct mcam_camera *cam)
 	if (cam->dev->of_node) {
 		ret = v4l2_async_notifier_parse_fwnode_endpoints(
 			cam->dev, &cam->notifier,
-			sizeof(struct v4l2_async_subdev), mccic_parse_endpoint);
+			sizeof(struct mcam_input), mccic_parse_endpoint);
 		if (ret)
 			goto out_cleanup_notifier;
 		cam->notifier.ops = &mccic_notify_ops;
+		dev_info(cam->dev, "waiting for %u sensor(s)\n",
+			 cam->notifier.num_subdevs);
 		ret = v4l2_async_notifier_register(&cam->v4l2_dev, &cam->notifier);
 		if (ret)
 			goto out_cleanup_notifier;

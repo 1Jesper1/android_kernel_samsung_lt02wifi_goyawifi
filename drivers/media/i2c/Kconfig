@@ -902,6 +902,24 @@ config VIDEO_SR200PC20M
 	---help---
 	  This driver supports the Siliconfile SR200PC20M 2MP YUV camera sensor.
 
+config VIDEO_SR352
+	tristate "Siliconfile SR352 3MP sensor support"
+	depends on I2C && VIDEO_V4L2 && VIDEO_V4L2_SUBDEV_API
+	depends on MEDIA_CAMERA_SUPPORT
+	select V4L2_ASYNC
+	---help---
+	  This driver supports the Siliconfile SR352 3MP YUV MIPI camera
+	  sensor (SM-T210 rear camera).
+
+config VIDEO_SR130PC10
+	tristate "Siliconfile SR130PC10 1.3MP sensor support"
+	depends on I2C && VIDEO_V4L2 && VIDEO_V4L2_SUBDEV_API
+	depends on MEDIA_CAMERA_SUPPORT
+	select V4L2_ASYNC
+	---help---
+	  This driver supports the Siliconfile SR130PC10 1.3MP YUV parallel
+	  camera sensor (SM-T210 front camera).
+
 config VIDEO_NOON010PC30
 	tristate "Siliconfile NOON010PC30 sensor support"
 	depends on I2C && VIDEO_V4L2 && VIDEO_V4L2_SUBDEV_API

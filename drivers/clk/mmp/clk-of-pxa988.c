@@ -130,7 +130,7 @@ static struct mmp_param_fixed_factor_clk fixed_factor_clks[] = {
 	{PXA988_CLK_PLL1_13, "pll1_13", "pll1_624", 1, 13, 0},
 	{PXA988_CLK_PLL1_13_1_5, "pll1_13_1_5", "pll1_13", 2, 3, 0},
 	{PXA988_CLK_PLL1_2_1_5, "pll1_2_1_5", "pll1_2", 2, 3, 0},
-	{PXA988_CLK_PLL1_3_16, "pll1_3_16", "pll1_624", 3, 16, 0},
+	{PXA988_CLK_PLL1_3_16, "pll1_3_16", "pll1_624", 3, 32, 0},	/* 58.5 MHz: UART fnclk */
 };
 
 static struct mmp_clk_factor_masks uart_factor_masks = {
@@ -904,7 +904,7 @@ static struct mmp_param_gate_clk apbc_gate_clks[] = {
 	{PXA988_CLK_UART0, "uart0_clk", "uart0_mux",
 	 CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, APBC_UART0, 0x3, 0x3, 0x0, 0, &uart0_lock},
 	{PXA988_CLK_UART1, "uart1_clk", "uart1_mux",
-	 CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, APBC_UART1, 0x3, 0x3, 0x0, 0, &uart1_lock},
+	 CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, APBC_UART1, 0x7, 0x3, 0x0, 0, &uart1_lock},
 	{PXA988_CLK_SSP0, "ssp0_clk", "ssp0_mux",
 	 CLK_SET_RATE_PARENT, APBC_SSP0, 0x3, 0x3, 0x0, 0, &ssp0_lock},
 	{PXA988_CLK_SSP1, "ssp1_clk", "ssp1_mux",
@@ -935,6 +935,10 @@ static void __init pxa988_apb_periph_clk_init(struct pxa988_clk_unit *pxa_unit)
 
 	mmp_register_gate_clks(unit, apbc_gate_clks, pxa_unit->apbc_base,
 			       ARRAY_SIZE(apbc_gate_clks));
+
+	/* GPS UART: 14.7456 MHz uart_pll, as the vendor kernel (FNCLKSEL=1). */
+	if (clk_set_parent(__clk_lookup("uart1_mux"), __clk_lookup("uart_pll")))
+		pr_err("pxa988-clk: cannot put uart1 on uart_pll\n");
 
 	mmp_register_gate_clks(unit, apbcp_gate_clks, pxa_unit->apbcp_base,
 			       ARRAY_SIZE(apbcp_gate_clks));
