@@ -513,6 +513,14 @@ static int fb_show_logo_line(struct fb_info *info, int rotate,
 	image.width = logo->width;
 	image.height = logo->height;
 
+	/* lt02: one boot logo in the middle of the screen */
+	if (!rotate && logo->width <= info->var.xres &&
+	    logo->height <= info->var.yres) {
+		image.dx = (info->var.xres - logo->width) / 2;
+		image.dy = (info->var.yres - logo->height) / 2;
+		n = 1;
+	}
+
 	if (rotate) {
 		logo_rotate = kmalloc_array(logo->width, logo->height,
 					    GFP_KERNEL);
