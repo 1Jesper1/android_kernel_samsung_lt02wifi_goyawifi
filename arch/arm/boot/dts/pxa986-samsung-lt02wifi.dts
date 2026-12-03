@@ -659,6 +659,7 @@
 };
 
 &usb {
+	extcon = <&muic>;
 	force-vbus;
 	status = "okay";
 };
@@ -767,7 +768,7 @@
 };
 
 &watchdog {
-	status = "disabled";
+	status = "okay";
 };
 
 / {
