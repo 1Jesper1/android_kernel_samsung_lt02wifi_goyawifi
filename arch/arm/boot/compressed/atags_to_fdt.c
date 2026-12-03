@@ -231,7 +231,8 @@ int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 		return 1;
 
 #ifdef CONFIG_ARM_SAMSUNG_PXA_BOOTFIXUP
-	if (fdt_node_check_compatible(fdt, 0, "samsung,goyawifi") == 0) {
+	if (fdt_node_check_compatible(fdt, 0, "samsung,goyawifi") == 0 ||
+	    fdt_node_check_compatible(fdt, 0, "samsung,lt02wifi") == 0) {
 		int len;
 
 		if (getprop(fdt, "/chosen", "samsung,goyawifi-initrd-size", &len))
@@ -341,6 +342,15 @@ int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 #ifdef CONFIG_ARM_SAMSUNG_PXA_BOOTFIXUP
 	if (is_goyawifi && goya_initrd_size) {
 		uint32_t orig_start = goya_initrd_start;
+
+		/*
+		 * The SM-T210 (lt02) S-Boot reports a 1 MiB span
+		 * (initrd=0x01100000,1m) but copies the whole ramdisk. Take the
+		 * same 16 MiB span the SM-T110 loader passes; initramfs stops at
+		 * the end of the archive.
+		 */
+		if (goya_initrd_size < GOYAWIFI_INITRD_MAX_SIZE)
+			goya_initrd_size = GOYAWIFI_INITRD_MAX_SIZE;
 
 		if (goya_initrd_size > GOYAWIFI_INITRD_MAX_SIZE)
 			goya_initrd_size = GOYAWIFI_INITRD_MAX_SIZE;
