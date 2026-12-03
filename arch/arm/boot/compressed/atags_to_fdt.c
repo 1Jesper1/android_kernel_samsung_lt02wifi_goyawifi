@@ -195,6 +195,32 @@ static void merge_fdt_bootargs(void *fdt, const char *fdt_cmdline)
 	setprop_string(fdt, "/chosen", "bootargs", cmdline);
 }
 
+#ifdef CONFIG_ARM_SAMSUNG_PXA_BOOTFIXUP
+/* Forward S-Boot's serial number so Android and USB gadgets get one */
+static void goya_forward_serialno(void *fdt, const char *cmdline)
+{
+	static const char key[] = "androidboot.serialno=";
+	char token[64];
+	const char *p;
+	int i;
+
+	for (p = cmdline; *p; p++) {
+		if (p != cmdline && p[-1] != ' ')
+			continue;
+		for (i = 0; key[i] && p[i] == key[i]; i++)
+			;
+		if (key[i])
+			continue;
+		for (i = 0; i < sizeof(token) - 1 && p[i] && p[i] != ' '; i++)
+			token[i] = p[i];
+		token[i] = 0;
+		merge_fdt_bootargs(fdt, token);
+		return;
+	}
+}
+
+#endif
+
 /*
  * Convert and fold provided ATAGs into the provided FDT.
  *
@@ -253,6 +279,7 @@ int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 				setprop_string(fdt, "/chosen",
 					       "samsung,goyawifi-boot-cmdline",
 					       atag->u.cmdline.cmdline);
+				goya_forward_serialno(fdt, atag->u.cmdline.cmdline);
 				if (goya_cmdline_has_token(atag->u.cmdline.cmdline,
 							   "lpcharge=1") ||
 				    goya_cmdline_has_token(atag->u.cmdline.cmdline,
