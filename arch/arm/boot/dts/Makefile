@@ -328,6 +328,7 @@ dtb-$(CONFIG_ARCH_MMP) += \
 	pxa168-aspenite.dtb \
 	pxa910-dkb.dtb \
 	pxa986-samsung-goyawifi.dtb \
+	pxa986-samsung-lt02wifi.dtb \
 	mmp2-brownstone.dtb
 dtb-$(CONFIG_ARCH_MPS2) += \
 	mps2-an385.dtb \
