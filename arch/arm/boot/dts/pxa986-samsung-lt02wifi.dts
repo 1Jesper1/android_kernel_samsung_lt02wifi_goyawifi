@@ -102,6 +102,14 @@
 		};
 	};
 
+	/* 4000 mAh Li-ion pack, 4.2 V float voltage */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4000000>;
+		voltage-min-design-microvolt = <3350000>;
+		constant-charge-voltage-max-microvolt = <4200000>;
+	};
+
 	/* Bit-banged I2C buses (vendor bus numbers kept as aliases) */
 	touch_i2c: i2c-touch {
 		compatible = "i2c-gpio";
@@ -188,13 +196,38 @@
 		pinctrl-0 = <&i2c_fuelgauge_pins>;
 		status = "okay";
 
-		/* TODO(lt02): needs an STC3115 power_supply driver */
+		/*
+		 * Gauge parameters from the vendor board-lt02-battery.c
+		 * (stc3115_battery_data[0], the "SDI" pack, which is also the
+		 * vendor default). The vendor kernel picks the "ATL" pack
+		 * entry instead when the 88PM800 VF ADC reads 291..389; it
+		 * differs only in st,cc-config = <872>, st,vm-config = <412>
+		 * and st,ocv-offsets = /bits/ 8 <0 17 48 3 (-5) (-3) (-17)
+		 * (-3) (-3) (-5) (-31) (-25) (-26) (-24) (-38) (-38)>.
+		 */
 		fuel-gauge@70 {
 			compatible = "st,stc3115";
 			reg = <0x70>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&fuel_alert_pins>;
 			interrupt-parent = <&gpio>;
 			interrupts = <95 IRQ_TYPE_EDGE_FALLING>;
-			status = "disabled";
+			monitored-battery = <&battery>;
+			shunt-resistor-micro-ohms = <10000>;
+			st,cc-config = <870>;
+			st,vm-config = <422>;
+			st,relax-current-microamp = <150000>;
+			st,alarm-capacity-percent = <1>;
+			st,alarm-voltage-microvolt = <3400000>;
+			st,adaptive;
+			/* 60, 40, 25, 10, 0, -10, -20 C */
+			st,capacity-derating = <0 0 0 10 20 50 80>;
+			/* chip ID 0x14 (cut 2.x) */
+			st,ocv-offsets = /bits/ 8 <0 2 66 21 (-18) 10 (-1) 1
+						   1 (-1) 2 (-2) (-6) (-6) (-19) (-25)>;
+			/* chip ID 0x13 (cut 1.x) */
+			st,ocv-offsets-cut1 = /bits/ 8 <(-66) (-44) 26 37 16 9 11 (-1)
+							(-9) 2 (-6) 0 (-6) (-6) (-10) (-110)>;
 		};
 	};
 
