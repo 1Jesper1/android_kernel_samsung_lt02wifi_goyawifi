@@ -30,7 +30,8 @@ void __init samsung_pxa_fixup_boot_fdt(void *blob, phys_addr_t dt_phys)
 	int chosen, len;
 
 	if (!blob || fdt_check_header(blob) ||
-	    fdt_node_check_compatible(blob, 0, "samsung,goyawifi"))
+	    (fdt_node_check_compatible(blob, 0, "samsung,goyawifi") &&
+	     fdt_node_check_compatible(blob, 0, "samsung,lt02wifi")))
 		return;
 
 	chosen = fdt_path_offset(blob, "/chosen");

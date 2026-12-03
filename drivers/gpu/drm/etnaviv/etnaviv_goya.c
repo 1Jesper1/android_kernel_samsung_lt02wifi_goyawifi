@@ -184,7 +184,7 @@ int etnaviv_goya_init(struct etnaviv_gpu *gpu)
 	struct etnaviv_goya *d;
 	int i, ret;
 
-	if (!of_machine_is_compatible("samsung,goyawifi"))
+	if (!of_machine_is_compatible("marvell,pxa988"))
 		return 0;
 
 	if (gpu->identity.model != 0x1000 || gpu->identity.revision != 0x5037)
