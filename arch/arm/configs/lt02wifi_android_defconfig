@@ -555,12 +555,11 @@ CONFIG_ENABLE_DEFAULT_TRACERS=y
 CONFIG_DEBUG_USER=y
 
 # SM-T210 (lt02wifi) additions
+# (mwifiex/mwifiex_sdio stay =m from above: init.lt02wifi.wifi_bt.sh loads
+# them after /vendor/firmware is mounted)
 CONFIG_EXTCON_SM5502=y
-CONFIG_BMC150_ACCEL=y
 CONFIG_BMC150_MAGN_I2C=y
-CONFIG_REGULATOR_FIXED_VOLTAGE=y
 CONFIG_I2C_GPIO=y
-CONFIG_TOUCHSCREEN_ZINITIX=y
 CONFIG_KERNEL_XZ=y
 CONFIG_RD_LZMA=y
 CONFIG_RD_XZ=y
