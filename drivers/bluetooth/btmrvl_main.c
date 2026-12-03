@@ -37,6 +37,9 @@
  */
 static char *bdaddr;
 module_param(bdaddr, charp, 0400);
+static int psmode = 1;
+module_param(psmode, int, 0444);
+MODULE_PARM_DESC(psmode, "firmware auto sleep: 1 = on (default), 0 = off");
 MODULE_PARM_DESC(bdaddr, "Provisioned public Bluetooth address (XX:XX:XX:XX:XX:XX)");
 static int btmrvl_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr);
 
@@ -572,7 +575,7 @@ static int btmrvl_setup(struct hci_dev *hdev)
 	 * degraded simultaneous discovery/WLAN traffic. System host sleep is
 	 * separately controlled by the shared-card suspend callbacks.
 	 */
-	priv->btmrvl_dev.psmode = 1;
+	priv->btmrvl_dev.psmode = psmode ? 1 : 0;
 	btmrvl_enable_ps(priv);
 
 	btmrvl_send_hscfg_cmd(priv);
