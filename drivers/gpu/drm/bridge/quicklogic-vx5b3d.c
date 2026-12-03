@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
 
@@ -36,6 +37,19 @@ struct vx5b3d_reg_val {
 	u32 val;
 };
 
+/**
+ * struct vx5b3d_variant - board specific bridge configuration
+ * @overrides: registers of the common init sequence whose value depends on
+ *	the LVDS clock / panel the bridge is wired to on this board
+ * @num_overrides: number of entries in @overrides
+ * @max_duty: PWM duty register value used for full backlight brightness
+ */
+struct vx5b3d_variant {
+	const struct vx5b3d_reg_val *overrides;
+	unsigned int num_overrides;
+	u32 max_duty;
+};
+
 struct vx5b3d {
 	struct device *dev;
 	struct i2c_client *client;
@@ -43,9 +57,12 @@ struct vx5b3d {
 	struct drm_bridge bridge;
 	struct drm_bridge *next_bridge;
 	struct backlight_device *bl;
+	const struct vx5b3d_variant *variant;
 
 	struct regulator *vdd12;
 	struct regulator *vdd18;
+	struct regulator *vdd33;
+	bool vdd33_enabled;
 	struct gpio_desc *pwr_en_gpio;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *led_en_gpio;
@@ -122,6 +139,30 @@ static const struct vx5b3d_reg_val vx5b3d_init_video[] = {
 	{ 0x0158, 0x00000001 },
 };
 
+/* Samsung Galaxy Tab 3 7.0 (SM-T110, goyawifi): 48.05 MHz LVDS clock */
+static const struct vx5b3d_variant vx5b3d_default_variant = {
+	.max_duty = VX5B3D_PWM_MAX_DUTY,
+};
+
+/*
+ * Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210, lt02wifi), board revision >= 0.3:
+ * 48.19 MHz LVDS clock. Values from the vendor dsi_set_tc358765() sequence.
+ */
+static const struct vx5b3d_reg_val vx5b3d_lt02_overrides[] = {
+	{ 0x0704, 0x0003040d },
+	{ 0x0124, 0x04d2c400 },
+	{ 0x0128, 0x00104010 },
+	{ 0x012c, 0x0000008d },
+	{ 0x0258, 0x00030013 },
+};
+
+/* Vendor full brightness duty: 235 * 8000 / 1000 at a 2040 period */
+static const struct vx5b3d_variant vx5b3d_lt02_variant = {
+	.overrides = vx5b3d_lt02_overrides,
+	.num_overrides = ARRAY_SIZE(vx5b3d_lt02_overrides),
+	.max_duty = 1880,
+};
+
 static inline struct vx5b3d *bridge_to_vx5b3d(struct drm_bridge *bridge)
 {
 	return container_of(bridge, struct vx5b3d, bridge);
@@ -157,6 +198,19 @@ static int vx5b3d_dsi_write_reg(struct vx5b3d *vx, u16 reg, u32 val)
 	return ret < 0 ? (int)ret : 0;
 }
 
+static u32 vx5b3d_board_value(struct vx5b3d *vx, u16 reg, u32 val)
+{
+	const struct vx5b3d_variant *variant = vx->variant;
+	unsigned int i;
+
+	for (i = 0; i < variant->num_overrides; i++) {
+		if (variant->overrides[i].reg == reg)
+			return variant->overrides[i].val;
+	}
+
+	return val;
+}
+
 static int vx5b3d_dsi_write_seq(struct vx5b3d *vx,
 				const struct vx5b3d_reg_val *seq, size_t n)
 {
@@ -164,7 +218,9 @@ static int vx5b3d_dsi_write_seq(struct vx5b3d *vx,
 	int ret;
 
 	for (i = 0; i < n; i++) {
-		ret = vx5b3d_dsi_write_reg(vx, seq[i].reg, seq[i].val);
+		ret = vx5b3d_dsi_write_reg(vx, seq[i].reg,
+					   vx5b3d_board_value(vx, seq[i].reg,
+							      seq[i].val));
 		if (ret)
 			return ret;
 	}
@@ -242,21 +298,46 @@ out_unlock:
 	return ret;
 }
 
-static u32 vx5b3d_brightness_to_duty(int brightness)
+static u32 vx5b3d_brightness_to_duty(struct vx5b3d *vx, int brightness)
 {
+	u32 max_duty = vx->variant->max_duty;
 	u32 duty;
 
 	if (brightness <= 0)
 		return 0;
 
-	duty = DIV_ROUND_CLOSEST(brightness * VX5B3D_PWM_MAX_DUTY,
-				 VX5B3D_MAX_BRIGHTNESS);
-	return clamp_t(u32, duty, VX5B3D_PWM_MIN_DUTY, VX5B3D_PWM_MAX_DUTY);
+	duty = DIV_ROUND_CLOSEST(brightness * max_duty, VX5B3D_MAX_BRIGHTNESS);
+	return clamp_t(u32, duty, VX5B3D_PWM_MIN_DUTY, max_duty);
+}
+
+/* Switch the LVDS TX 3.3V power (enable GPIO and/or vdd33 regulator). */
+static int vx5b3d_lvds_power(struct vx5b3d *vx, bool on)
+{
+	int ret;
+
+	if (!on) {
+		gpiod_set_value_cansleep(vx->pwr_en_gpio, 0);
+		if (vx->vdd33_enabled) {
+			regulator_disable(vx->vdd33);
+			vx->vdd33_enabled = false;
+		}
+		return 0;
+	}
+
+	if (vx->vdd33 && !vx->vdd33_enabled) {
+		ret = regulator_enable(vx->vdd33);
+		if (ret)
+			return ret;
+		vx->vdd33_enabled = true;
+	}
+	gpiod_set_value_cansleep(vx->pwr_en_gpio, 1);
+
+	return 0;
 }
 
 static int vx5b3d_apply_backlight(struct vx5b3d *vx, int brightness)
 {
-	u32 duty = vx5b3d_brightness_to_duty(brightness);
+	u32 duty = vx5b3d_brightness_to_duty(vx, brightness);
 	int ret;
 
 	if (duty) {
@@ -327,7 +408,7 @@ static void vx5b3d_bridge_pre_enable(struct drm_bridge *bridge)
 	for (try = 0; try < 3; try++) {
 		if (try > 0) {
 			gpiod_set_value_cansleep(vx->reset_gpio, 1);
-			gpiod_set_value_cansleep(vx->pwr_en_gpio, 0);
+			vx5b3d_lvds_power(vx, false);
 			msleep(20);
 		}
 
@@ -340,7 +421,9 @@ static void vx5b3d_bridge_pre_enable(struct drm_bridge *bridge)
 		if (ret)
 			continue;
 
-		gpiod_set_value_cansleep(vx->pwr_en_gpio, 1);
+		ret = vx5b3d_lvds_power(vx, true);
+		if (ret)
+			continue;
 		usleep_range(10000, 12000);
 		gpiod_set_value_cansleep(vx->reset_gpio, 1);
 		usleep_range(2000, 3000);
@@ -459,7 +542,7 @@ static void vx5b3d_bridge_post_disable(struct drm_bridge *bridge)
 	 */
 	mutex_lock(&vx->lock);
 	gpiod_set_value_cansleep(vx->reset_gpio, 1);
-	gpiod_set_value_cansleep(vx->pwr_en_gpio, 0);
+	vx5b3d_lvds_power(vx, false);
 	mutex_unlock(&vx->lock);
 }
 
@@ -553,6 +636,9 @@ static int vx5b3d_probe(struct i2c_client *client,
 
 	vx->dev = dev;
 	vx->client = client;
+	vx->variant = of_device_get_match_data(dev);
+	if (!vx->variant)
+		vx->variant = &vx5b3d_default_variant;
 	vx->next_bridge = next_bridge;
 	vx->brightness = VX5B3D_DEFAULT_BRIGHTNESS;
 	mutex_init(&vx->lock);
@@ -565,6 +651,13 @@ static int vx5b3d_probe(struct i2c_client *client,
 	vx->vdd18 = devm_regulator_get(dev, "vdd18");
 	if (IS_ERR(vx->vdd18))
 		return PTR_ERR(vx->vdd18);
+
+	vx->vdd33 = devm_regulator_get_optional(dev, "vdd33");
+	if (IS_ERR(vx->vdd33)) {
+		if (PTR_ERR(vx->vdd33) != -ENODEV)
+			return PTR_ERR(vx->vdd33);
+		vx->vdd33 = NULL;
+	}
 
 	/*
 	 * Extinguish the WLED backlight first while the bootloader's LVDS
@@ -629,6 +722,8 @@ static int vx5b3d_remove(struct i2c_client *client)
 	mipi_dsi_detach(vx->dsi);
 	mipi_dsi_device_unregister(vx->dsi);
 	drm_bridge_remove(&vx->bridge);
+	if (vx->vdd33_enabled)
+		regulator_disable(vx->vdd33);
 	return 0;
 }
 
@@ -639,7 +734,13 @@ static const struct i2c_device_id vx5b3d_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, vx5b3d_i2c_id);
 
 static const struct of_device_id vx5b3d_of_match[] = {
-	{ .compatible = "quicklogic,vx5b3d", },
+	{
+		.compatible = "samsung,lt02-vx5b3d",
+		.data = &vx5b3d_lt02_variant,
+	}, {
+		.compatible = "quicklogic,vx5b3d",
+		.data = &vx5b3d_default_variant,
+	},
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, vx5b3d_of_match);
