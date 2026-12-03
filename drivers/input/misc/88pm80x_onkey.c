@@ -38,6 +38,7 @@ struct pm80x_onkey_info {
 	struct pm80x_chip *pm80x;
 	struct regmap *map;
 	int irq;
+	bool slept;	/* no key interrupt seen since the last suspend */
 };
 
 /* 88PM80x gives us an interrupt when ONKEY is held */
@@ -46,6 +47,9 @@ static irqreturn_t pm80x_onkey_handler(int irq, void *data)
 	struct pm80x_onkey_info *info = data;
 	int ret = 0;
 	unsigned int val;
+	bool slept = info->slept;
+
+	info->slept = false;
 
 	ret = regmap_read(info->map, PM800_STATUS_1, &val);
 	if (ret < 0) {
@@ -54,13 +58,32 @@ static irqreturn_t pm80x_onkey_handler(int irq, void *data)
 	}
 	val &= PM800_ONKEY_STS1;
 
+	/*
+	 * A short press that woke the system is already over when the status
+	 * can be read. Report it, or userspace never sees the key.
+	 */
+	if (slept && !val && !test_bit(KEY_POWER, info->idev->key)) {
+		input_report_key(info->idev, KEY_POWER, 1);
+		input_sync(info->idev);
+	}
+	if (slept)
+		pm_wakeup_event(info->idev->dev.parent, 500);
+
 	input_report_key(info->idev, KEY_POWER, val);
 	input_sync(info->idev);
 
 	return IRQ_HANDLED;
 }
 
-static SIMPLE_DEV_PM_OPS(pm80x_onkey_pm_ops, pm80x_dev_suspend,
+static int __maybe_unused pm80x_onkey_suspend(struct device *dev)
+{
+	struct pm80x_onkey_info *info = dev_get_drvdata(dev);
+
+	info->slept = true;
+	return pm80x_dev_suspend(dev);
+}
+
+static SIMPLE_DEV_PM_OPS(pm80x_onkey_pm_ops, pm80x_onkey_suspend,
 			 pm80x_dev_resume);
 
 static int pm80x_onkey_probe(struct platform_device *pdev)
