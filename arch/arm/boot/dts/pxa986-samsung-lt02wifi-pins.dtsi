@@ -106,6 +106,7 @@
 	touch_pins: touch-pins {
 		pinctrl-single,pins = <
 			GPIO94 AF0	/* TSP_INT */
+			GPIO20 AF0	/* TSP_LDO_ON (board rev 0.0, still labelled on 0.1+) */
 			GPIO96 AF0	/* TSP_LDO_ON (board rev 0.1+) */
 		>;
 		pinctrl-single,bias-pullup = <PULL_NONE PULL_UP PULL_NONE PULL_MASK>;
