@@ -212,7 +212,7 @@
 
 	wlan_bt_ctrl_pins: wlan-bt-ctrl-pins {
 		pinctrl-single,pins = <
-			CLK_REQ AF0	/* WLAN_PD (GPIO123) */
+			CLK_REQ AF1	/* WLAN_PD (GPIO123); AF1 is GPIO on this pad */
 			GPIO34 AF0	/* WLAN_BT_RESET */
 			GPIO83 AF0	/* HOST_WU_WLAN */
 		>;
