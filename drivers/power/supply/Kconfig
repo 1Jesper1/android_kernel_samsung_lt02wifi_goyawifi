@@ -354,6 +354,18 @@ config BATTERY_MAX17042
 	  with MAX17042. This driver also supports max17047/50 chips which are
 	  improved version of max17042.
 
+config BATTERY_STC3115
+	tristate "STMicroelectronics STC3115 fuel gauge"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to enable support for the STMicroelectronics STC3115
+	  battery fuel gauge, which combines a coulomb counter with a
+	  voltage-mode gas gauge for single-cell Li-ion batteries.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called stc3115_fuel_gauge.
+
 config BATTERY_MAX1721X
 	tristate "MAX17211/MAX17215 standalone gas-gauge"
 	depends on W1
