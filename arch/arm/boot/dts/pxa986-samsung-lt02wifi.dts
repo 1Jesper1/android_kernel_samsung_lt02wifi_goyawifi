@@ -397,7 +397,8 @@
 		touchscreen-size-x = <600>;
 		touchscreen-size-y = <1024>;
 		zinitix,mode = <0>;
-		linux,keycodes = <KEY_RESERVED KEY_MENU KEY_BACK KEY_RESERVED>;
+		linux,keycodes = <KEY_RESERVED KEY_MENU KEY_RESERVED
+				  KEY_RESERVED KEY_BACK KEY_RESERVED>;
 	};
 
 	/* Vendor: lt02_i2c2_info[] "tc35876x" @ 0x64 with vx5b3dx_data */
