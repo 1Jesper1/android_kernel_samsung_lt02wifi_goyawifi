@@ -10,8 +10,8 @@
  *   - PMIC 88PM800 (not 88PM822), same 0x30/0x31 + 88PM805 codec at 0x38
  *   - display: same MIPI DSI -> QuickLogic VX5B3D -> LVDS chain (the vendor
  *     code calls it "tc35876x" but talks the VX5B3D protocol at 0x64), with
- *     a 48.19 MHz LVDS clock and different panel timings; the bridge is
- *     alone on TWSI1, touch moved to a GPIO I2C bus
+ *     a 48.19 MHz LVDS clock and different panel timings; the bridge and
+ *     touch share TWSI1 (boards before rev 0.3 bit-banged touch on GPIO16/17)
  *   - charger SMB358 on TWSI2, STC3115 fuel gauge on GPIO I2C
  *   - MUIC SM5502/FSA9480 at 0x25 (not RT8973A)
  *   - BMC150 accel+magnetometer, GP2AP030 light/proximity
@@ -40,7 +40,6 @@
 	aliases {
 		i2c1 = &twsi1;
 		i2c2 = &twsi2;
-		i2c4 = &touch_i2c;
 		i2c5 = &sensor_i2c;
 		i2c6 = &fuelgauge_i2c;
 		i2c7 = &muic_i2c;
@@ -144,33 +143,6 @@
 	};
 
 	/* Bit-banged I2C buses (vendor bus numbers kept as aliases) */
-	touch_i2c: i2c-touch {
-		compatible = "i2c-gpio";
-		sda-gpios = <&gpio 17 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		scl-gpios = <&gpio 16 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		i2c-gpio,delay-us = <2>;
-		#address-cells = <1>;
-		#size-cells = <0>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&i2c_touch_pins>;
-		status = "okay";
-
-		touchscreen@20 {
-			compatible = "zinitix,bt532";
-			reg = <0x20>;
-			pinctrl-names = "default";
-			pinctrl-0 = <&touch_pins>;
-			interrupt-parent = <&gpio>;
-			interrupts = <94 IRQ_TYPE_EDGE_FALLING>;
-			vdd-supply = <&tsp_ldo>;
-			vcca-supply = <&tsp_ldo>;
-			touchscreen-size-x = <600>;
-			touchscreen-size-y = <1024>;
-			zinitix,mode = <0>;
-			linux,keycodes = <KEY_RESERVED KEY_MENU KEY_BACK KEY_RESERVED>;
-		};
-	};
-
 	/*
 	 * Touch LDO enable. The vendor kernel picks GPIO20 on board rev 0.0 and
 	 * GPIO96 on rev 0.1+ (board-lt02.c, system_rev). The rev 0.1+ pin tables
@@ -403,7 +375,7 @@
 	status = "okay";
 };
 
-/* TWSI1 (CI2C2): DSI-to-LVDS bridge only */
+/* TWSI1 (CI2C2): touch controller and DSI-to-LVDS bridge */
 &twsi1 {
 	pinctrl-names = "default", "gpio";
 	pinctrl-0 = <&twsi1_pins>;
@@ -411,6 +383,22 @@
 	scl-gpios = <&gpio 87 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	sda-gpios = <&gpio 88 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	status = "okay";
+
+	/* Vendor lt02_i2c2_r03_info[] (board rev 0.3+): BT532 shares this bus */
+	touchscreen@20 {
+		compatible = "zinitix,bt532";
+		reg = <0x20>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins &touch_int_pins>;
+		interrupt-parent = <&gpio>;
+		interrupts = <94 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&tsp_ldo>;
+		vcca-supply = <&tsp_ldo>;
+		touchscreen-size-x = <600>;
+		touchscreen-size-y = <1024>;
+		zinitix,mode = <0>;
+		linux,keycodes = <KEY_RESERVED KEY_MENU KEY_BACK KEY_RESERVED>;
+	};
 
 	/* Vendor: lt02_i2c2_info[] "tc35876x" @ 0x64 with vx5b3dx_data */
 	lvds-bridge@64 {
@@ -618,6 +606,8 @@
 
 			ldo18: ldo18 {
 				regulator-name = "v_ldo18";
+				/* Board dies without it; always_on in vendor board-lt02-regulators.c */
+				regulator-always-on;
 				regulator-min-microvolt = <1700000>;
 				regulator-max-microvolt = <3300000>;
 			};
@@ -664,7 +654,7 @@
 		monitored-battery = <&battery>;
 		summit,enable-usb-charging;
 		summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
-		summit,usb-current-limit-microamp = <1800000>;
+		summit,usb-current-limit-microamp = <500000>;
 		summit,disable-thermistor-monitor;
 	};
 };
