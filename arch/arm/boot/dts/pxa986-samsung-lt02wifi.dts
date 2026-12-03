@@ -402,7 +402,6 @@
 
 	/* Vendor: lt02_i2c2_info[] "tc35876x" @ 0x64 with vx5b3dx_data */
 	lvds-bridge@64 {
-		status = "disabled"; /* diag: bridge off */
 		compatible = "samsung,lt02-vx5b3d", "quicklogic,vx5b3d";
 		reg = <0x64>;
 		pinctrl-names = "default";
@@ -729,7 +728,7 @@
 
 /* MIPI DSI (4 lanes, RGB888, burst sync events) -> VX5B3D -> LVDS panel */
 &dsi {
-	status = "disabled";
+	status = "okay";
 
 	ports {
 		port@1 {
@@ -742,7 +741,7 @@
 };
 
 &lcd {
-	status = "disabled";
+	status = "okay";
 };
 
 &gc_power {
