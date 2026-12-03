@@ -10,6 +10,7 @@
 
 #include <linux/delay.h>
 #include <linux/err.h>
+#include <linux/extcon.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -57,6 +58,7 @@
 #define CFG_PIN_EN_CTRL_ACTIVE_LOW		0x60
 #define CFG_PIN_EN_APSD_IRQ			BIT(1)
 #define CFG_PIN_EN_CHARGER_ERROR		BIT(2)
+#define CFG_PIN_USB_HC_PIN_CTRL			BIT(4)
 #define CFG_THERM				0x07
 #define CFG_THERM_SOFT_HOT_COMPENSATION_MASK	0x03
 #define CFG_THERM_SOFT_HOT_COMPENSATION_SHIFT	0
@@ -95,6 +97,8 @@
 #define CMD_A_SUSPEND_ENABLED			BIT(2)
 #define CMD_A_ALLOW_WRITE			BIT(7)
 #define CMD_B					0x31
+#define CMD_B_HC_MODE				BIT(0)
+#define CMD_B_USB5_MODE				BIT(1)
 #define CMD_C					0x33
 
 /* Interrupt Status registers */
@@ -169,6 +173,11 @@
  * @use_usb_otg: USB OTG output can be used (not implemented yet)
  * @enable_control: how charging enable/disable is controlled
  *		    (driver/pin controls)
+ * @disable_therm_monitor: disable the battery thermistor monitor, for boards
+ *			   whose battery NTC is not wired to the charger
+ * @edev: extcon device reporting the charger type on the USB input
+ * @extcon_nb: notifier for @edev
+ * @extcon_work: applies the USB input mode selected from @edev
  *
  * @use_main, @use_usb, and @use_usb_otg are means to enable/disable
  * hardware support for these. This is useful when we want to have for
@@ -216,6 +225,11 @@ struct smb347_charger {
 	bool			use_usb;
 	bool			use_usb_otg;
 	unsigned int		enable_control;
+	bool			disable_therm_monitor;
+
+	struct extcon_dev	*edev;
+	struct notifier_block	extcon_nb;
+	struct work_struct	extcon_work;
 };
 
 enum smb_charger_chipid {
@@ -693,7 +707,17 @@ static int smb347_set_temp_limits(struct smb347_charger *smb)
 	 * When hard limit is hit, the device will suspend charging
 	 * depending on the configuration.
 	 */
-	if (enable_therm_monitor) {
+	if (smb->disable_therm_monitor) {
+		if (enable_therm_monitor)
+			dev_warn(smb->dev,
+				 "temperature limits ignored, thermistor monitor disabled\n");
+
+		ret = regmap_update_bits(smb->regmap, CFG_THERM,
+					 CFG_THERM_MONITOR_DISABLED,
+					 CFG_THERM_MONITOR_DISABLED);
+		if (ret < 0)
+			return ret;
+	} else if (enable_therm_monitor) {
 		ret = regmap_update_bits(smb->regmap, CFG_THERM,
 					 CFG_THERM_MONITOR_DISABLED, 0);
 		if (ret < 0)
@@ -829,6 +853,17 @@ static int smb347_hw_init(struct smb347_charger *smb)
 	if (ret < 0)
 		goto fail;
 
+	/*
+	 * When an extcon device tells the charger type, select USB5/USB1/HC
+	 * mode through CMD_B instead of the USB5/1 and HC pins.
+	 */
+	if (smb->edev) {
+		ret = regmap_update_bits(smb->regmap, CFG_PIN,
+					 CFG_PIN_USB_HC_PIN_CTRL, 0);
+		if (ret < 0)
+			goto fail;
+	}
+
 	ret = smb347_update_ps_status(smb);
 	if (ret < 0)
 		goto fail;
@@ -930,6 +965,87 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	}
 
 	return handled ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static void smb347_extcon_work(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
+						  extcon_work);
+	unsigned int mode;
+	int ret;
+
+	/*
+	 * A dedicated charger may use the high-current input limit, any
+	 * other source is limited to 500 mA (USB5 mode).
+	 */
+	if (extcon_get_state(smb->edev, EXTCON_CHG_USB_DCP) > 0)
+		mode = CMD_B_USB5_MODE | CMD_B_HC_MODE;
+	else
+		mode = CMD_B_USB5_MODE;
+
+	ret = regmap_update_bits(smb->regmap, CMD_B,
+				 CMD_B_USB5_MODE | CMD_B_HC_MODE, mode);
+	if (ret < 0) {
+		dev_err(smb->dev, "failed to set USB input mode: %d\n", ret);
+		return;
+	}
+
+	dev_dbg(smb->dev, "USB input mode %s\n",
+		mode & CMD_B_HC_MODE ? "HC" : "USB5");
+
+	/* The cable event may arrive before the charger interrupt. */
+	if (smb347_update_ps_status(smb) > 0) {
+		smb347_start_stop_charging(smb);
+		smb347_supplies_changed(smb);
+	}
+}
+
+static int smb347_extcon_notifier(struct notifier_block *nb,
+				  unsigned long event, void *ptr)
+{
+	struct smb347_charger *smb = container_of(nb, struct smb347_charger,
+						  extcon_nb);
+
+	schedule_work(&smb->extcon_work);
+	return NOTIFY_OK;
+}
+
+static void smb347_extcon_cancel_work(void *data)
+{
+	struct smb347_charger *smb = data;
+
+	cancel_work_sync(&smb->extcon_work);
+}
+
+static int smb347_extcon_init(struct smb347_charger *smb)
+{
+	struct device *dev = smb->dev;
+	int ret;
+
+	if (!of_property_read_bool(dev->of_node, "extcon"))
+		return 0;
+
+	smb->edev = extcon_get_edev_by_phandle(dev, 0);
+	if (IS_ERR(smb->edev)) {
+		ret = PTR_ERR(smb->edev);
+		smb->edev = NULL;
+		if (ret != -EPROBE_DEFER)
+			dev_err(dev, "failed to get extcon device: %d\n", ret);
+		return ret;
+	}
+
+	INIT_WORK(&smb->extcon_work, smb347_extcon_work);
+	ret = devm_add_action(dev, smb347_extcon_cancel_work, smb);
+	if (ret)
+		return ret;
+
+	smb->extcon_nb.notifier_call = smb347_extcon_notifier;
+	ret = devm_extcon_register_notifier_all(dev, smb->edev,
+						&smb->extcon_nb);
+	if (ret)
+		dev_err(dev, "failed to register extcon notifier: %d\n", ret);
+
+	return ret;
 }
 
 static int smb347_irq_set(struct smb347_charger *smb, bool enable)
@@ -1269,6 +1385,9 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 	/* Select charging control */
 	device_property_read_u32(dev, "summit,enable-charge-control",
 				 &smb->enable_control);
+
+	smb->disable_therm_monitor =
+		device_property_read_bool(dev, "summit,disable-thermistor-monitor");
 }
 
 static int smb347_get_battery_info(struct smb347_charger *smb)
@@ -1371,6 +1490,10 @@ static int smb347_probe(struct i2c_client *client,
 	if (ret)
 		return ret;
 
+	ret = smb347_extcon_init(smb);
+	if (ret)
+		return ret;
+
 	ret = smb347_hw_init(smb);
 	if (ret < 0)
 		return ret;
@@ -1389,6 +1512,10 @@ static int smb347_probe(struct i2c_client *client,
 			smb347_irq_enable(smb);
 		}
 	}
+
+	/* Apply the input mode for a cable that is already attached. */
+	if (smb->edev)
+		schedule_work(&smb->extcon_work);
 
 	return 0;
 }
