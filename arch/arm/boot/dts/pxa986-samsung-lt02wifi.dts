@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210/T210R, lt02wifi) Device Tree
+ *
+ * SoC: Marvell PXA986 (PXA988 family, dual Cortex-A9), same as the SM-T110.
+ * RAM: 1 GiB LPDDR2 @ 0x00000000
+ *
+ * Board facts come from the Samsung SM-T210 KitKat kernel (board-lt02*.c,
+ * mfp-pxa986-lt02.h). Differences from the SM-T110 (goyawifi):
+ *   - PMIC 88PM800 (not 88PM822), same 0x30/0x31 + 88PM805 codec at 0x38
+ *   - display: MIPI DSI -> Toshiba TC35876x -> LVDS (not VX5B3D);
+ *     the bridge is alone on TWSI1, touch moved to a GPIO I2C bus
+ *   - charger SMB358 on TWSI2, STC3115 fuel gauge on GPIO I2C
+ *   - MUIC SM5502/FSA9480 at 0x25 (not RT8973A)
+ *   - BMC150 accel+magnetometer, GP2AP030 light/proximity
+ *   - SD8787 Wi-Fi/BT (not SD8777)
+ *   - KERNEL partition is 12 MiB (SM-T110: 16 MiB)
+ *
+ * Status: bring-up milestone M0 (boot to USB adb). Nodes for parts without a
+ * 4.19 driver yet (TC35876x, SMB358, STC3115, GP2AP030, cameras) are present
+ * but disabled; see the TODO notes.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/thermal/thermal.h>
+#include "pxa988.dtsi"
+#include "pxa986-samsung-lt02wifi-pins.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
+	compatible = "samsung,lt02wifi", "marvell,pxa986", "marvell,pxa988";
+
+	aliases {
+		i2c1 = &twsi1;
+		i2c2 = &twsi2;
+		i2c4 = &touch_i2c;
+		i2c5 = &sensor_i2c;
+		i2c6 = &fuelgauge_i2c;
+		i2c7 = &muic_i2c;
+		mmc0 = &sdh3;
+		mmc1 = &sdh1;
+		mmc2 = &sdh2;
+	};
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		bootargs = "console=ttyS0,115200 console=tty0 earlyprintk panic=10";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x40000000>;
+	};
+
+	/*
+	 * Same carve-outs as the SM-T110: both boards use the common PXA988
+	 * reserve code (OBM page, CP area, persistent RAM console) in the
+	 * vendor kernel.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		obm_reserved: obm@0 {
+			reg = <0x00000000 0x00100000>;
+			no-map;
+		};
+
+		cp_reserved: cp@6000000 {
+			reg = <0x06000000 0x02100000>;
+			no-map;
+		};
+
+		/* Read back as /proc/last_kmsg from TWRP after a failed boot */
+		ramoops: ramoops@8100000 {
+			compatible = "ramoops";
+			reg = <0x08100000 0x00080000>;
+			record-size = <0>;
+			console-size = <0x00040000>;
+			ftrace-size = <0x00020000>;
+			pmsg-size = <0x00020000>;
+			ecc-size = <16>;
+			unbuffered;
+			no-map;
+		};
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x06000000>;
+			alignment = <0x00100000>;
+			alloc-ranges = <0x20000000 0x10000000>;
+			linux,cma-default;
+		};
+	};
+
+	/* Bit-banged I2C buses (vendor bus numbers kept as aliases) */
+	touch_i2c: i2c-touch {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 17 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 16 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_touch_pins>;
+		status = "okay";
+
+		touchscreen@20 {
+			compatible = "zinitix,bt532";
+			reg = <0x20>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&touch_pins>;
+			interrupt-parent = <&gpio>;
+			interrupts = <94 IRQ_TYPE_EDGE_FALLING>;
+			vdd-supply = <&tsp_ldo>;
+			vcca-supply = <&tsp_ldo>;
+			touchscreen-size-x = <600>;
+			touchscreen-size-y = <1024>;
+			zinitix,mode = <0>;
+			linux,keycodes = <KEY_RESERVED KEY_MENU KEY_BACK KEY_RESERVED>;
+		};
+	};
+
+	/* TSP_LDO_ON: GPIO96 on board rev 0.1 and later (rev 0.0: GPIO20) */
+	tsp_ldo: regulator-tsp {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio 96 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <15000>;
+		regulator-boot-on;
+	};
+
+	sensor_i2c: i2c-sensor {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 36 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 35 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_sensor_pins &sensor_pins>;
+		status = "okay";
+
+		accelerometer@10 {
+			compatible = "bosch,bmc150_accel";
+			reg = <0x10>;
+			interrupt-parent = <&gpio>;
+			interrupts = <10 IRQ_TYPE_EDGE_RISING>;
+			/* TODO(lt02): verify orientation on hardware */
+		};
+
+		magnetometer@12 {
+			compatible = "bosch,bmc150_magn";
+			reg = <0x12>;
+		};
+
+		/* TODO(lt02): GP2AP030A00F has no 4.19 driver (gp2ap020a00f differs) */
+		light-sensor@39 {
+			compatible = "sharp,gp2ap030a00f";
+			reg = <0x39>;
+			interrupt-parent = <&gpio>;
+			interrupts = <92 IRQ_TYPE_EDGE_FALLING>;
+			vled-supply = <&ldo15>;
+			status = "disabled";
+		};
+	};
+
+	fuelgauge_i2c: i2c-fuelgauge {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 52 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 51 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_fuelgauge_pins>;
+		status = "okay";
+
+		/* TODO(lt02): needs an STC3115 power_supply driver */
+		fuel-gauge@70 {
+			compatible = "st,stc3115";
+			reg = <0x70>;
+			interrupt-parent = <&gpio>;
+			interrupts = <95 IRQ_TYPE_EDGE_FALLING>;
+			status = "disabled";
+		};
+	};
+
+	muic_i2c: i2c-muic {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 50 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 49 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_muic_pins>;
+		status = "okay";
+
+		/*
+		 * The vendor driver handles both FSA9480 and SM5502 at 0x25.
+		 * extcon-sm5502 checks the device ID and fails cleanly on an FSA9480.
+		 */
+		muic: muic@25 {
+			compatible = "siliconmitus,sm5502-muic";
+			reg = <0x25>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&muic_pins>;
+			interrupt-parent = <&gpio>;
+			interrupts = <93 IRQ_TYPE_EDGE_FALLING>;
+		};
+	};
+
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		/* WLAN_PD on the CLK_REQ pad (GPIO123), WLAN_BT_RESET on GPIO34 */
+		reset-gpios = <&gpio 123 GPIO_ACTIVE_LOW>, <&gpio 34 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <20>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pins &home_key_pins>;
+
+		volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+		};
+
+		volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+		};
+
+		home {
+			label = "Home";
+			linux,code = <KEY_HOME>;
+			gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
+};
+
+&pmx {
+	status = "okay";
+};
+
+&gpio {
+	status = "okay";
+};
+
+&pdma0 {
+	status = "okay";
+};
+
+&adma0 {
+	status = "okay";
+};
+
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_pins>;
+	status = "okay";
+};
+
+&uart2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart2_pins>;
+	status = "okay";
+};
+
+/* TWSI1 (CI2C2): TC35876x DSI-to-LVDS bridge only */
+&twsi1 {
+	pinctrl-names = "default", "gpio";
+	pinctrl-0 = <&twsi1_pins>;
+	pinctrl-1 = <&twsi1_gpio_pins>;
+	scl-gpios = <&gpio 87 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&gpio 88 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	status = "okay";
+
+	/* TODO(lt02): needs a tc35876x drm_bridge driver (KK: lcd_tc35876x_boeot_wsvga_mipi.c) */
+	lvds-bridge@f {
+		compatible = "toshiba,tc35876x";
+		reg = <0x0f>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&display_pins>;
+		vddc-supply = <&ldo16>;		/* V_LVDS_1V2 */
+		vddio-supply = <&ldo17>;	/* V_LVDS_1V8 */
+		vddlvds-supply = <&ldo14>;	/* VREG_L16_LVDS_3P3 */
+		reset-gpios = <&gpio 18 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;
+		backlight-enable-gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+/* TWSI2 (power I2C): PMIC, audio codec and charger */
+&twsi2 {
+	status = "okay";
+
+	pmic: pmic@30 {
+		compatible = "marvell,88pm800";
+		reg = <0x30>;
+		interrupts = <GIC_SPI 4 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-parent = <&gic>;
+
+		/*
+		 * Constraints follow the vendor board-lt02-regulators.c ranges, and
+		 * everything starts boot-on/always-on so M0 keeps the bootloader's
+		 * power state. Narrow them per consumer as each block is brought up.
+		 */
+		regulators {
+			compatible = "marvell,88pm80x-regulator";
+
+			buck1: buck1 {
+				regulator-name = "vcc_main";
+				regulator-min-microvolt = <1175000>;
+				regulator-max-microvolt = <1400000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck2: buck2 {
+				regulator-name = "v_buck2";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <3950000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck3: buck3 {
+				regulator-name = "v_buck3";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <3950000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck4: buck4 {
+				regulator-name = "v_rf_vdd";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <3950000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck5: buck5 {
+				regulator-name = "v_cam_c";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <3950000>;
+			};
+
+			ldo1: ldo1 {
+				regulator-name = "v_ldo1";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1500000>;
+			};
+
+			ldo2: ldo2 {
+				regulator-name = "v_micbias";
+				regulator-min-microvolt = <1700000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-boot-on;
+			};
+
+			ldo3: ldo3 {
+				regulator-name = "v_analog_2v8";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo4: ldo4 {
+				regulator-name = "v_usim1";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo5: ldo5 {
+				regulator-name = "v_usb_3v1";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo6: ldo6 {
+				regulator-name = "vled_ic";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo7: ldo7 {
+				regulator-name = "v_vramp_2v8";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo8: ldo8 {
+				regulator-name = "v_3m_a2v8";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo9: ldo9 {
+				regulator-name = "v_wib_3v3";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo10: ldo10 {
+				regulator-name = "v_proxy_2v85";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo11: ldo11 {
+				regulator-name = "v_cam_io";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo12: ldo12 {
+				regulator-name = "v_sd_io";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo13: ldo13 {
+				regulator-name = "v_sd_3v3";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo14: ldo14 {
+				regulator-name = "v_lvds_3v3";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo15: ldo15 {
+				regulator-name = "v_proxy_led_3v3";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo16: ldo16 {
+				regulator-name = "v_lvds_1v2";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo17: ldo17 {
+				regulator-name = "v_lvds_1v8";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo18: ldo18 {
+				regulator-name = "v_ldo18";
+				regulator-min-microvolt = <1700000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo19: ldo19 {
+				regulator-name = "v_gps_1v8";
+				regulator-min-microvolt = <1700000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
+
+		rtc {
+			compatible = "marvell,88pm80x-rtc";
+		};
+
+		onkey {
+			compatible = "marvell,88pm80x-onkey";
+		};
+	};
+
+	pm805: codec@38 {
+		compatible = "marvell,88pm805";
+		reg = <0x38>;
+		marvell,pmic = <&pmic>;
+		micbias-supply = <&ldo2>;
+	};
+
+	/* TODO(lt02): smb347-charger in 4.19 lacks the SMB358 ID */
+	charger: charger@6a {
+		compatible = "summit,smb358";
+		reg = <0x6a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&battery_pins>;
+		interrupt-parent = <&gpio>;
+		interrupts = <5 IRQ_TYPE_EDGE_FALLING>;
+		status = "disabled";
+	};
+};
+
+&usb {
+	extcon = <&muic>;
+	force-vbus;
+	status = "okay";
+};
+
+/* eMMC */
+&sdh3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdh3_emmc_pins>;
+	bus-width = <8>;
+	non-removable;
+	no-sd;
+	no-sdio;
+	no-1-8-v;
+	max-frequency = <26000000>;
+	assigned-clocks = <&soc_clocks PXA988_CLK_SDH2>;
+	assigned-clock-rates = <52000000>;
+	mrvl,clk-delay-cycles = <15>;
+	status = "okay";
+};
+
+/* microSD */
+&sdh1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdh1_pins>;
+	bus-width = <4>;
+	cd-gpios = <&gpio 90 GPIO_ACTIVE_LOW>;
+	cd-debounce-delay-ms = <200>;
+	disable-wp;
+	vmmc-supply = <&ldo13>;
+	vqmmc-supply = <&ldo12>;
+	cap-sd-highspeed;
+	no-1-8-v;
+	max-frequency = <50000000>;
+	assigned-clocks = <&soc_clocks PXA988_CLK_SDH0>;
+	assigned-clock-rates = <52000000>;
+	status = "okay";
+};
+
+/* Marvell 88W8787 SDIO Wi-Fi / Bluetooth */
+&sdh2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdh2_wlan_pins &wlan_bt_ctrl_pins &wlan_wake_pins>;
+	bus-width = <4>;
+	non-removable;
+	no-sd;
+	no-mmc;
+	no-1-8-v;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	vmmc-supply = <&ldo9>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	max-frequency = <26000000>;
+	assigned-clocks = <&soc_clocks PXA988_CLK_SDH1>;
+	assigned-clock-rates = <52000000>;
+	mrvl,clk-delay-cycles = <15>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	mwifiex: wifi@1 {
+		compatible = "marvell,sd8787";
+		reg = <1>;
+		interrupt-parent = <&gpio>;
+		interrupts = <84 IRQ_TYPE_EDGE_FALLING>;
+	};
+};
+
+&gc_power {
+	power-supply = <&buck1>;
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&vpu_power {
+	power-supply = <&buck1>;
+	status = "okay";
+};
+
+&vpu {
+	status = "okay";
+};
+
+&thermal {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+/ {
+	thermal-zones {
+		cpu_thermal: cpu-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <5000>;
+			thermal-sensors = <&thermal>;
+
+			trips {
+				cpu_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_crit: trip-point1 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert0>;
+					cooling-device = <&cpu0 1 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+
+	/* Same SoC and BUCK1 rail as the SM-T110; M0 keeps to the two lower OPPs */
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-312000000 {
+			opp-hz = /bits/ 64 <312000000>;
+			opp-microvolt = <1175000 1175000 1400000>;
+			clock-latency-ns = <100000>;
+		};
+
+		opp-624000000 {
+			opp-hz = /bits/ 64 <624000000>;
+			opp-microvolt = <1175000 1175000 1400000>;
+			clock-latency-ns = <100000>;
+		};
+	};
+};
+
+&cpu0 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&buck1>;
+};
+
+&cpu1 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&buck1>;
+};
