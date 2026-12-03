@@ -40,6 +40,15 @@ Optional properties:
 	<SMB3XX_SOFT_TEMP_COMPENSATE_CURRENT>
 	<SMB3XX_SOFT_TEMP_COMPENSATE_VOLTAGE>
 
+Optional properties not present in the mainline binding:
+- extcon: phandle to an extcon device (USB MUIC/PHY) that reports
+  EXTCON_CHG_USB_DCP for dedicated chargers. When present, the driver
+  switches the USB input to register control and selects high-current mode
+  for a dedicated charger and USB5 (500 mA) mode for anything else.
+- summit,disable-thermistor-monitor: disable the battery thermistor monitor,
+  for boards whose battery NTC is not connected to the charger THERM pin.
+  Temperature limits are then not programmed.
+
 Valid current values:
 - SMB347:
 	summit,{mains,usb}-current-limit-microamp: 300000, 500000, 700000,
