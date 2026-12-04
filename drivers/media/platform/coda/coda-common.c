@@ -2349,9 +2349,9 @@ static int coda_hw_init(struct coda_dev *dev)
 		coda_write(dev, 0, CODA_REG_BIT_CODE_BUF_ADDR + i * 4);
 
 	/* Tell the BIT where to find everything it needs */
+	/* CODA7542 fw 0.9.86: no TEMP_BUF register (stock never writes 0x118) */
 	if (dev->devtype->product == CODA_960 ||
 	    dev->devtype->product == CODA_7541 ||
-	    dev->devtype->product == CODA_7542 ||
 	    dev->devtype->product == CODA_HX4) {
 		coda_write(dev, dev->tempbuf.paddr,
 				CODA_REG_BIT_TEMP_BUF_ADDR);
@@ -2652,8 +2652,12 @@ static const struct coda_devtype coda_devdata[] = {
 		.num_codecs   = ARRAY_SIZE(coda7_codecs),
 		.vdevs        = coda7_video_devices,
 		.num_vdevs    = ARRAY_SIZE(coda7_video_devices),
-		.workbuf_size = 128 * 1024,
-		.tempbuf_size = 304 * 1024,
+		/*
+		 * Stock layout: code 0x32000 | work 0xb9000 | para. One
+		 * device-wide work area, plus 256 KiB slack so an overrun lands
+		 * in our own buffer. No temp buffer.
+		 */
+		.workbuf_size = 0xb9000 + 256 * 1024,
 		.iram_size    = 0x11600,
 	},
 };
@@ -2776,7 +2780,8 @@ static int coda_probe(struct platform_device *pdev)
 		dev_warn(&pdev->dev, "failed to create debugfs root\n");
 
 	/* allocate auxiliary per-device buffers for the BIT processor */
-	if (dev->devtype->product == CODA_DX6) {
+	if (dev->devtype->product == CODA_DX6 ||
+	    dev->devtype->product == CODA_7542) {
 		ret = coda_alloc_aux_buf(dev, &dev->workbuf,
 					 dev->devtype->workbuf_size, "workbuf",
 					 dev->debugfs_root);
