@@ -2653,11 +2653,15 @@ static const struct coda_devtype coda_devdata[] = {
 		.vdevs        = coda7_video_devices,
 		.num_vdevs    = ARRAY_SIZE(coda7_video_devices),
 		/*
-		 * Stock layout: code 0x32000 | work 0xb9000 | para. One
-		 * device-wide work area, plus 256 KiB slack so an overrun lands
-		 * in our own buffer. No temp buffer.
+		 * fw 0.9.86 writes up to WORK_BUF_ADDR + 0x2ae20 when decoding
+		 * H.264 (measured at 360p, 480p and 720p with a pattern-filled
+		 * buffer), 44 KiB past the 128 KiB used for CODA7541; the area
+		 * at +0x28000 holds the per-stream context. Give every context
+		 * the whole work area of the stock libcoda7542hal (0xb9000) so
+		 * that contexts (all on RUN_INDEX 0) never share it.
+		 * No temp buffer: the firmware never touches it.
 		 */
-		.workbuf_size = 0xb9000 + 256 * 1024,
+		.workbuf_size = 0xb9000,
 		.iram_size    = 0x11600,
 	},
 };
@@ -2780,8 +2784,7 @@ static int coda_probe(struct platform_device *pdev)
 		dev_warn(&pdev->dev, "failed to create debugfs root\n");
 
 	/* allocate auxiliary per-device buffers for the BIT processor */
-	if (dev->devtype->product == CODA_DX6 ||
-	    dev->devtype->product == CODA_7542) {
+	if (dev->devtype->product == CODA_DX6) {
 		ret = coda_alloc_aux_buf(dev, &dev->workbuf,
 					 dev->devtype->workbuf_size, "workbuf",
 					 dev->debugfs_root);

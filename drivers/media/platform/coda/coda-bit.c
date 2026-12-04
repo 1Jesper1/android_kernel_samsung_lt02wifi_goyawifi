@@ -79,18 +79,7 @@ static void coda_command_async(struct coda_ctx *ctx, int cmd)
 				CODA_REG_BIT_FRM_DIS_FLG(ctx->reg_idx));
 		coda_write(dev, ctx->frame_mem_ctrl,
 				CODA_REG_BIT_FRAME_MEM_CTRL);
-		/*
-		 * CODA7542 fw 0.9.86 (Marvell) uses one device-wide work area
-		 * (stock libcoda7542hal VPU_New: WORK = base + 0x32000, PARA =
-		 * base + 0xeb000, i.e. 0xb9000 bytes) indexed by RUN_INDEX, not
-		 * a 128 KiB per-instance buffer.
-		 */
-		if (dev->devtype->product == CODA_7542)
-			coda_write(dev, dev->workbuf.paddr,
-				   CODA_REG_BIT_WORK_BUF_ADDR);
-		else
-			coda_write(dev, ctx->workbuf.paddr,
-				   CODA_REG_BIT_WORK_BUF_ADDR);
+		coda_write(dev, ctx->workbuf.paddr, CODA_REG_BIT_WORK_BUF_ADDR);
 	}
 
 	if (dev->devtype->product == CODA_960) {
@@ -526,8 +515,7 @@ static int coda_alloc_context_buffers(struct coda_ctx *ctx,
 			goto err;
 	}
 
-	/* CODA7542 uses the device-wide dev->workbuf, see coda_command_async */
-	if (!ctx->workbuf.vaddr && dev->devtype->product != CODA_7542) {
+	if (!ctx->workbuf.vaddr) {
 		size = dev->devtype->workbuf_size;
 		if (dev->devtype->product == CODA_960 &&
 		    q_data->fourcc == V4L2_PIX_FMT_H264)
