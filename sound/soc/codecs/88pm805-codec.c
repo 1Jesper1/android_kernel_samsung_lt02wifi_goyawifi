@@ -10,14 +10,11 @@
 #include <linux/kernel.h>
 #include <linux/mfd/88pm80x.h>
 #include <linux/module.h>
-#include <linux/of.h>
 #include <linux/mutex.h>
-#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
-#include <linux/workqueue.h>
 #include <sound/core.h>
 #include <sound/jack.h>
 #include <sound/pcm.h>
@@ -32,15 +29,6 @@
 #define PM822_CLASS_D_CTRL		0x48
 #define PM822_CLASS_D_MISC1		0x61
 #define PM822_CLASS_D_MISC2		0x62
-/* 88PM800 class D: the SM-T210 right speaker */
-#define PM800_CLASS_D_GAIN		0x4a
-#define PM800_CLASS_D_EN		0x4b
-
-/* 88PM800: jack L-detect on PMIC GPIO3 (vendor sec_jack.c) */
-#define PM800_GPIO_2_3_CTRL		0x31
-#define PM800_GPIO3_VAL			BIT(4)
-
-#define PM805_VOL_STEPS			91
 
 enum pm805_mic_source {
 	PM805_MIC_BUILTIN = 0,
@@ -56,7 +44,6 @@ struct pm805_priv {
 	struct regmap *pmic_regmap;
 	struct regulator *micbias;
 	struct mutex lock;
-	struct delayed_work spk_work;
 
 	bool powered;
 	bool playback_prepared;
@@ -67,11 +54,7 @@ struct pm805_priv {
 	bool spk_switch;
 	bool hp_switch;
 	bool jack_plugged;
-	bool jack_det_gpio3;
-	bool pm800_classd;
 
-	unsigned int spk_max;
-	unsigned int hp_max;
 	unsigned int spk_vol;
 	unsigned int hp_vol;
 	unsigned int mic_gain;
@@ -166,56 +149,6 @@ static int pm805_hp_sequence(struct pm805_priv *pm805, bool enable)
 	return -ETIMEDOUT;
 }
 
-/* The two speakers are fed by volume channels 3 and 4 */
-static int pm805_spk_gain(struct pm805_priv *pm805, unsigned int val)
-{
-	int ret;
-
-	ret = regmap_write(pm805->regmap, PM805_CODEC_VOL_SEL_CHANNEL_3, val);
-	if (ret)
-		return ret;
-
-	return regmap_write(pm805->regmap, PM805_CODEC_VOL_SEL_CHANNEL_4, val);
-}
-
-static void pm805_pdm_off(struct pm805_priv *pm805)
-{
-	regmap_write(pm805->regmap, PM805_CODEC_PDM_SETTING_1, 0);
-	regmap_update_bits(pm805->regmap, PM805_CODEC_PDM_SETTING_2, 0x7f, 0);
-	regmap_write(pm805->regmap, PM805_CODEC_PDM_CONTROL_1, 0);
-	regmap_write(pm805->regmap, PM805_CODEC_PDM_CONTROL_3, 0);
-}
-
-static int pm800_classd_power(struct pm805_priv *pm805, bool on)
-{
-	struct regmap *map = pm805->pmic_regmap;
-	unsigned int val;
-	int ret;
-
-	if (!on) {
-		ret = regmap_write(map, PM800_CLASS_D_EN, 0);
-		if (ret)
-			return ret;
-		return regmap_write(map, PM822_CLASS_D_CTRL, 0);
-	}
-
-	ret = regmap_read(map, PM800_CLASS_D_EN, &val);
-	if (ret || val == 0x07)
-		return ret;
-	/* PDM delay 7, sample the other edge than the left amplifier */
-	ret = regmap_write(map, PM822_CLASS_D_CTRL, 0xe0);
-	if (!ret)
-		ret = regmap_write(map, PM800_CLASS_D_GAIN, 0x70);
-	/* digital block, then LDO, then the amplifier */
-	if (!ret)
-		ret = regmap_write(map, PM800_CLASS_D_EN, 0x04);
-	if (!ret)
-		ret = regmap_write(map, PM800_CLASS_D_EN, 0x06);
-	if (!ret)
-		ret = regmap_write(map, PM800_CLASS_D_EN, 0x07);
-	return ret;
-}
-
 static int pm805_update_output_route(struct pm805_priv *pm805)
 {
 	bool active = pm805->playback_prepared && pm805->playback_active;
@@ -224,18 +157,16 @@ static int pm805_update_output_route(struct pm805_priv *pm805)
 	int ret;
 
 	if (!use_spk) {
-		ret = pm805_spk_gain(pm805, 1);
+		ret = regmap_write(pm805->regmap,
+				   PM805_CODEC_VOL_SEL_CHANNEL_3, 1);
 		if (ret)
 			return ret;
 	}
 
 	if (pm805->pmic_regmap) {
-		if (pm805->pm800_classd)
-			ret = pm800_classd_power(pm805, use_spk);
-		else
-			ret = regmap_update_bits(pm805->pmic_regmap,
-						 PM822_CLASS_D_CTRL, BIT(1),
-						 use_spk ? BIT(1) : 0);
+		ret = regmap_update_bits(pm805->pmic_regmap,
+					 PM822_CLASS_D_CTRL, BIT(1),
+					 use_spk ? BIT(1) : 0);
 		if (ret)
 			return ret;
 	}
@@ -249,7 +180,9 @@ static int pm805_update_output_route(struct pm805_priv *pm805)
 				     (active && use_hp) ? pm805->hp_vol + 92 : 1);
 
 	if (use_spk)
-		return pm805_spk_gain(pm805, pm805->spk_vol + 92);
+		return regmap_write(pm805->regmap,
+				    PM805_CODEC_VOL_SEL_CHANNEL_3,
+				    pm805->spk_vol + 92);
 
 	return 0;
 }
@@ -332,9 +265,7 @@ static void pm805_power_down(struct pm805_priv *pm805)
 	pm805_hp_sequence(pm805, false);
 	pm805->powered = false;
 
-	if (pm805->pm800_classd)
-		pm800_classd_power(pm805, false);
-	else if (pm805->pmic_regmap)
+	if (pm805->pmic_regmap)
 		regmap_update_bits(pm805->pmic_regmap,
 				   PM822_CLASS_D_CTRL, BIT(1), 0);
 
@@ -344,7 +275,8 @@ static void pm805_power_down(struct pm805_priv *pm805)
 	regmap_update_bits(pm805->regmap, PM805_CODEC_DWS_SETTING, 0x7f, 0);
 	regmap_update_bits(pm805->regmap, PM805_CODEC_MIC_BIAS, 0x07, 0x02);
 	pm805_update_micbias(pm805, false);
-	pm805_pdm_off(pm805);
+	regmap_update_bits(pm805->regmap, PM805_CODEC_PDM_SETTING_1, 0xc7, 0);
+	regmap_update_bits(pm805->regmap, PM805_CODEC_PDM_SETTING_2, 0x7f, 0);
 	regmap_update_bits(pm805->regmap, PM805_CODEC_DIGITAL_BLOCK_EN_2,
 			   0x15, 0);
 	regmap_update_bits(pm805->regmap, PM805_CODEC_DIGITAL_BLOCK_EN_1,
@@ -359,7 +291,10 @@ static void pm805_drop_stream(struct pm805_priv *pm805, int stream)
 		pm805->playback_prepared = false;
 		pm805->playback_active = false;
 		pm805_update_output_route(pm805);
-		pm805_pdm_off(pm805);
+		regmap_update_bits(pm805->regmap,
+				   PM805_CODEC_PDM_SETTING_1, 0xc7, 0);
+		regmap_update_bits(pm805->regmap,
+				   PM805_CODEC_PDM_SETTING_2, 0x7f, 0);
 	} else {
 		pm805->capture_prepared = false;
 		regmap_update_bits(pm805->regmap,
@@ -396,8 +331,7 @@ static int pm805_prepare_playback(struct pm805_priv *pm805)
 		return ret;
 
 	ret = regmap_update_bits(pm805->regmap,
-				 PM805_CODEC_VOL_CHANNEL_3_4_SEL, 0xff,
-				 pm805->pm800_classd ? 0x01 : 0x77);
+				 PM805_CODEC_VOL_CHANNEL_3_4_SEL, 0xf0, 0xf0);
 	if (ret)
 		return ret;
 
@@ -428,11 +362,16 @@ static int pm805_prepare_playback(struct pm805_priv *pm805)
 				 PM805_CODEC_PDM_SETTING_2, 0x7f, 0x41);
 	if (ret)
 		return ret;
-	ret = pm805_spk_gain(pm805, 1);
+	ret = regmap_update_bits(pm805->regmap,
+				 PM805_CODEC_PDM_SETTING_1, 0xc7, 0xc1);
 	if (ret)
 		return ret;
 
-	if (pm805->pmic_regmap && !pm805->pm800_classd) {
+	ret = regmap_write(pm805->regmap, PM805_CODEC_VOL_SEL_CHANNEL_3, 1);
+	if (ret)
+		return ret;
+
+	if (pm805->pmic_regmap) {
 		ret = regmap_update_bits(pm805->pmic_regmap,
 					 PM822_CLASS_D_MISC1, 0x0c, 0x0c);
 		if (ret)
@@ -610,36 +549,6 @@ static void pm805_dai_shutdown(struct snd_pcm_substream *substream,
 	mutex_unlock(&pm805->lock);
 }
 
-/*
- * Samsung's HiFiPlayToStereoSPKR sequence: the speaker amplifier is set up by
- * control patterns sent in-band on PDM2. Runs shortly after unmute, once the
- * stream is clocked.
- */
-static void pm805_spk_work(struct work_struct *work)
-{
-	struct pm805_priv *pm805 = container_of(to_delayed_work(work),
-						struct pm805_priv, spk_work);
-	struct regmap *map = pm805->regmap;
-
-	mutex_lock(&pm805->lock);
-	if (!pm805->playback_prepared || !pm805->playback_active)
-		goto out;
-
-	pm805_spk_gain(pm805, 0);
-	regmap_write(map, PM805_CODEC_PDM_SETTING_1, 0xe8);
-	regmap_write(map, PM805_CODEC_PDM_CONTROL_3, 0xac);
-	regmap_write(map, PM805_CODEC_PDM_CONTROL_1, 0x7a);
-	usleep_range(5000, 6000);
-	regmap_write(map, PM805_CODEC_PDM_CONTROL_3, 0xd8);
-	regmap_write(map, PM805_CODEC_PDM_CONTROL_1, 0x5a);
-	msleep(30);
-	if (pm805_update_output_route(pm805))
-		dev_err(pm805->dev, "speaker route failed\n");
-	regmap_write(map, PM805_CODEC_PDM_SETTING_1, 0xe9);
-out:
-	mutex_unlock(&pm805->lock);
-}
-
 static int pm805_dai_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct pm805_priv *pm805 = pm805_comp_priv(dai->component);
@@ -652,10 +561,6 @@ static int pm805_dai_mute(struct snd_soc_dai *dai, int mute, int stream)
 	pm805->playback_active = !mute;
 	ret = pm805_update_output_route(pm805);
 	mutex_unlock(&pm805->lock);
-
-	if (!mute)
-		mod_delayed_work(system_wq, &pm805->spk_work,
-				 msecs_to_jiffies(50));
 
 	return ret;
 }
@@ -712,16 +617,16 @@ static int pm805_spk_vol_put(struct snd_kcontrol *kcontrol,
 	long val = ucontrol->value.integer.value[0];
 	int ret = 0, changed;
 
-	if (val < 0 || val > PM805_VOL_STEPS)
+	if (val < 0 || val > 91)
 		return -EINVAL;
-	val = min_t(long, val, pm805->spk_max);
 
 	mutex_lock(&pm805->lock);
 	changed = pm805->spk_vol != val;
 	pm805->spk_vol = val;
 	if (pm805->playback_prepared && pm805->playback_active &&
 	    pm805->spk_switch && !pm805->jack_plugged)
-		ret = pm805_spk_gain(pm805, val + 92);
+		ret = regmap_write(pm805->regmap,
+				   PM805_CODEC_VOL_SEL_CHANNEL_3, val + 92);
 	mutex_unlock(&pm805->lock);
 
 	return ret ? ret : changed;
@@ -777,9 +682,8 @@ static int pm805_hp_vol_put(struct snd_kcontrol *kcontrol,
 	long val = ucontrol->value.integer.value[0];
 	int ret = 0, changed;
 
-	if (val < 0 || val > PM805_VOL_STEPS)
+	if (val < 0 || val > 91)
 		return -EINVAL;
-	val = min_t(long, val, pm805->hp_max);
 
 	mutex_lock(&pm805->lock);
 	changed = pm805->hp_vol != val;
@@ -947,18 +851,11 @@ int pm805_jack_get_state(struct snd_soc_component *component)
 	if (!pm805->pmic_regmap)
 		return 0;
 
-	if (pm805->jack_det_gpio3) {
-		ret = regmap_read(pm805->pmic_regmap, PM800_GPIO_2_3_CTRL, &val);
-		if (ret)
-			return ret;
-		plugged = !!(val & PM800_GPIO3_VAL);
-	} else {
-		ret = regmap_read(pm805->pmic_regmap, PM822_HEADSET_DET_STS,
-				  &val);
-		if (ret)
-			return ret;
-		plugged = !!(val & BIT(7));
-	}
+	ret = regmap_read(pm805->pmic_regmap, PM822_HEADSET_DET_STS, &val);
+	if (ret)
+		return ret;
+
+	plugged = !!(val & BIT(7));
 
 	mutex_lock(&pm805->lock);
 	if (pm805->jack_plugged != plugged) {
@@ -992,7 +889,6 @@ static int pm805_codec_probe(struct platform_device *pdev)
 	struct pm80x_chip *chip = dev_get_drvdata(pdev->dev.parent);
 	struct pm805_priv *pm805;
 	struct regulator *micbias;
-	struct device_node *np;
 
 	if (!chip || !chip->regmap)
 		return -EPROBE_DEFER;
@@ -1013,26 +909,12 @@ static int pm805_codec_probe(struct platform_device *pdev)
 	pm805->regmap = chip->regmap;
 	pm805->pmic_regmap = pm805_get_companion_regmap(chip);
 	pm805->micbias = micbias;
-	pm805->pm800_classd = pm805->pmic_regmap &&
-			      of_machine_is_compatible("samsung,lt02wifi");
 	pm805->spk_switch = true;
 	pm805->hp_switch = true;
-
-	np = pdev->dev.parent->of_node;
-	pm805->jack_det_gpio3 = of_property_read_bool(np,
-					"marvell,jack-det-pmic-gpio3");
-	pm805->spk_max = PM805_VOL_STEPS;
-	pm805->hp_max = PM805_VOL_STEPS;
-	of_property_read_u32(np, "marvell,spk-max-volume", &pm805->spk_max);
-	of_property_read_u32(np, "marvell,hp-max-volume", &pm805->hp_max);
-	pm805->spk_max = min_t(unsigned int, pm805->spk_max, PM805_VOL_STEPS);
-	pm805->hp_max = min_t(unsigned int, pm805->hp_max, PM805_VOL_STEPS);
-
-	pm805->spk_vol = min_t(unsigned int, 55, pm805->spk_max);
-	pm805->hp_vol = min_t(unsigned int, 31, pm805->hp_max);
+	pm805->spk_vol = 55;
+	pm805->hp_vol = 31;
 	pm805->mic_gain = 13;
 	mutex_init(&pm805->lock);
-	INIT_DELAYED_WORK(&pm805->spk_work, pm805_spk_work);
 
 	platform_set_drvdata(pdev, pm805);
 	chip->audio_priv = pm805;
@@ -1047,7 +929,6 @@ static int pm805_codec_remove(struct platform_device *pdev)
 {
 	struct pm805_priv *pm805 = platform_get_drvdata(pdev);
 
-	cancel_delayed_work_sync(&pm805->spk_work);
 	mutex_lock(&pm805->lock);
 	pm805_power_down(pm805);
 	mutex_unlock(&pm805->lock);
