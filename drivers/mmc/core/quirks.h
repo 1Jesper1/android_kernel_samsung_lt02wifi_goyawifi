@@ -92,6 +92,10 @@ static const struct mmc_fixup mmc_blk_fixups[] = {
 	MMC_FIXUP("VZL00M", CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
 		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
 
+	/* SM-T110 eMMC: secure discard of the 5 GB data partition takes about 6 minutes */
+	MMC_FIXUP("008GE0", CID_MANFID_TOSHIBA, CID_OEMID_ANY, add_quirk_mmc,
+		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
+
 	/*
 	 * Kingston EMMC04G-M627 advertises TRIM but it does not seems to
 	 * support being used to offload WRITE_ZEROES.
