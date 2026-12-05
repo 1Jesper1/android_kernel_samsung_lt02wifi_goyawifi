@@ -70,6 +70,7 @@
 #include <linux/uaccess.h>
 #include <linux/pid_namespace.h>
 #include <linux/security.h>
+#include <linux/capability.h>
 #include <linux/spinlock.h>
 #include <linux/ratelimit.h>
 
@@ -5026,6 +5027,16 @@ static bool binder_txns_pending_ilocked(struct binder_proc *proc)
 	return false;
 }
 
+/*
+ * Freezing a process, or querying its freezer state, acts on another process.
+ * Limit both to callers that may already stop any process: system_server and
+ * root hold CAP_KILL, apps (including system-uid apps) do not.
+ */
+static bool binder_may_freeze(void)
+{
+	return capable(CAP_KILL);
+}
+
 static int binder_ioctl_freeze(struct binder_freeze_info *info,
 			       struct binder_proc *target_proc)
 {
@@ -5247,6 +5258,11 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case BINDER_FREEZE: {
 		struct binder_freeze_info info;
 
+		if (!binder_may_freeze()) {
+			ret = -EPERM;
+			goto err;
+		}
+
 		if (copy_from_user(&info, ubuf, sizeof(info))) {
 			ret = -EFAULT;
 			goto err;
@@ -5259,6 +5275,11 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	}
 	case BINDER_GET_FROZEN_INFO: {
 		struct binder_frozen_status_info info;
+
+		if (!binder_may_freeze()) {
+			ret = -EPERM;
+			goto err;
+		}
 
 		if (copy_from_user(&info, ubuf, sizeof(info))) {
 			ret = -EFAULT;
