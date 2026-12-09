@@ -136,6 +136,9 @@ struct etnaviv_gpu {
 
 	/* hang detection */
 	u32 hangcheck_dma_addr;
+	/* reset reporting (ETNAVIV_PARAM_LT02_*) */
+	atomic_t reset_count;
+	u32 hang_fence_id;
 
 	void __iomem *mmio;
 	int irq;

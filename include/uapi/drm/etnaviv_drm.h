@@ -74,6 +74,14 @@ struct drm_etnaviv_timespec {
 #define ETNAVIV_PARAM_GPU_NUM_CONSTANTS             0x19
 #define ETNAVIV_PARAM_GPU_NUM_VARYINGS              0x1a
 
+/* LT02 private (not upstream): GPU reset reporting for GL robustness.
+ * RESET_COUNT: number of hang recoveries since the driver was loaded.
+ * HANG_FENCE: fence id (as returned by GEM_SUBMIT) of the submit that hung
+ * in the most recent recovery; 0 before the first one. That submit is
+ * dropped, every other pending submit is run again after the reset. */
+#define ETNAVIV_PARAM_LT02_RESET_COUNT              0x80
+#define ETNAVIV_PARAM_LT02_HANG_FENCE               0x81
+
 #define ETNA_MAX_PIPES 4
 
 struct drm_etnaviv_param {
