@@ -91,11 +91,6 @@
 			no-map;
 		};
 
-		cp_reserved: cp@6000000 {
-			reg = <0x06000000 0x01f80000>;
-			no-map;
-		};
-
 		/* Read back as /proc/last_kmsg from TWRP after a failed boot */
 		/* OBM shared page + stock ram_console area (HW-protected / used by 3.4 kernels) */
 		obm_shared: obm-shared@8000000 {
