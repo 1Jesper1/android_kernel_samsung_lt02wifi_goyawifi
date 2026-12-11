@@ -62,6 +62,8 @@ struct pm805_priv {
 	bool playback_prepared;
 	bool capture_prepared;
 	bool playback_active;
+	bool spk_ready;		/* PDM patterns done, gain may ramp up */
+	unsigned int spk_cur;	/* last gain written to the speaker channels */
 	bool hp_on;
 	bool bias_on;
 	bool spk_switch;
@@ -175,7 +177,26 @@ static int pm805_spk_gain(struct pm805_priv *pm805, unsigned int val)
 	if (ret)
 		return ret;
 
-	return regmap_write(pm805->regmap, PM805_CODEC_VOL_SEL_CHANNEL_4, val);
+	ret = regmap_write(pm805->regmap, PM805_CODEC_VOL_SEL_CHANNEL_4, val);
+	if (!ret)
+		pm805->spk_cur = val;
+	return ret;
+}
+
+/* Move the speaker gain in small steps so that stream start/stop does not click */
+static void pm805_spk_ramp(struct pm805_priv *pm805, unsigned int to)
+{
+	unsigned int cur = pm805->spk_cur;
+
+	while (cur != to) {
+		if (cur < to)
+			cur = min(cur + 6, to);
+		else
+			cur = (cur > to + 6) ? cur - 6 : to;
+		if (pm805_spk_gain(pm805, cur))
+			return;
+		usleep_range(1200, 1800);
+	}
 }
 
 static void pm805_pdm_off(struct pm805_priv *pm805)
@@ -223,11 +244,8 @@ static int pm805_update_output_route(struct pm805_priv *pm805)
 	bool use_spk = active && !pm805->jack_plugged && pm805->spk_switch;
 	int ret;
 
-	if (!use_spk) {
-		ret = pm805_spk_gain(pm805, 1);
-		if (ret)
-			return ret;
-	}
+	if (!use_spk)
+		pm805_spk_ramp(pm805, 1);
 
 	if (pm805->pmic_regmap) {
 		if (pm805->pm800_classd)
@@ -248,8 +266,11 @@ static int pm805_update_output_route(struct pm805_priv *pm805)
 		return pm805_hp_gain(pm805,
 				     (active && use_hp) ? pm805->hp_vol + 92 : 1);
 
-	if (use_spk)
-		return pm805_spk_gain(pm805, pm805->spk_vol + 92);
+	if (use_spk) {
+		/* stay silent until the amplifier setup (spk_work) is done */
+		pm805_spk_ramp(pm805, pm805->spk_ready ? pm805->spk_vol + 92 : 1);
+		return 0;
+	}
 
 	return 0;
 }
@@ -633,6 +654,7 @@ static void pm805_spk_work(struct work_struct *work)
 	regmap_write(map, PM805_CODEC_PDM_CONTROL_3, 0xd8);
 	regmap_write(map, PM805_CODEC_PDM_CONTROL_1, 0x5a);
 	msleep(30);
+	pm805->spk_ready = true;
 	if (pm805_update_output_route(pm805))
 		dev_err(pm805->dev, "speaker route failed\n");
 	regmap_write(map, PM805_CODEC_PDM_SETTING_1, 0xe9);
@@ -650,6 +672,8 @@ static int pm805_dai_mute(struct snd_soc_dai *dai, int mute, int stream)
 
 	mutex_lock(&pm805->lock);
 	pm805->playback_active = !mute;
+	if (mute)
+		pm805->spk_ready = false;
 	ret = pm805_update_output_route(pm805);
 	mutex_unlock(&pm805->lock);
 
