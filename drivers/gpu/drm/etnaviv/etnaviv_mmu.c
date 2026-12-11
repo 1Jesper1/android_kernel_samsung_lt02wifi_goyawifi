@@ -125,6 +125,13 @@ static void etnaviv_iommu_unmap(struct etnaviv_iommu *iommu, u32 iova,
 	}
 }
 
+/*
+ * The GC1000 2D engine touches pages past the end of a BO (seen as MMUv2
+ * "page not present" faults on the page behind the previous job's dst).
+ * Reserve a guard zone behind every mapping and point it at the scratch page.
+ */
+#define ETNAVIV_GUARD_SIZE	(16 * SZ_4K)
+
 static void etnaviv_iommu_remove_mapping(struct etnaviv_iommu *mmu,
 	struct etnaviv_vram_mapping *mapping)
 {
@@ -247,7 +254,8 @@ int etnaviv_iommu_map_gem(struct etnaviv_iommu *mmu,
 
 	node = &mapping->vram_node;
 
-	ret = etnaviv_iommu_find_iova(mmu, node, etnaviv_obj->base.size);
+	ret = etnaviv_iommu_find_iova(mmu, node, etnaviv_obj->base.size +
+				(mmu->version == ETNAVIV_IOMMU_V2 ? ETNAVIV_GUARD_SIZE : 0));
 	if (ret < 0)
 		goto unlock;
 
@@ -260,6 +268,17 @@ int etnaviv_iommu_map_gem(struct etnaviv_iommu *mmu,
 		goto unlock;
 	}
 
+	if (mmu->version == ETNAVIV_IOMMU_V2) {
+		unsigned int g;
+
+		for (g = 0; g < ETNAVIV_GUARD_SIZE; g += SZ_4K)
+			mmu->domain->ops->map(mmu->domain,
+					      node->start + etnaviv_obj->base.size + g,
+					      mmu->domain->bad_page_dma, SZ_4K,
+					      ETNAVIV_PROT_READ | ETNAVIV_PROT_WRITE);
+	}
+	/* make the PTE writes visible before the GPU can use them */
+	mb();
 	list_add_tail(&mapping->mmu_node, &mmu->mappings);
 	mmu->flush_seq++;
 unlock:
