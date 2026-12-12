@@ -67,12 +67,10 @@
 			no-map;
 		};
 
-		/*
-		 * 0x06000000..0x080fffff: CP / MSA carveout (32 MiB) +
-		 * 1 MiB OBM / shared parameter page at 0x08000000 (HW-protected).
-		 */
-		cp_reserved: cp@6000000 {
-			reg = <0x06000000 0x02100000>;
+		/* 1 MiB OBM / shared parameter page (HW-protected). The 32 MiB CP
+		 * carve-out below it is released to Linux, as on lt02wifi (no modem). */
+		obm_shared: obm-shared@8000000 {
+			reg = <0x08000000 0x00100000>;
 			no-map;
 		};
 
