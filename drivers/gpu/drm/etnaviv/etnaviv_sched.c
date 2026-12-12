@@ -74,7 +74,7 @@ static struct dma_fence *etnaviv_sched_run_job(struct drm_sched_job *sched_job)
 	struct etnaviv_gem_submit *submit = to_etnaviv_submit(sched_job);
 	struct dma_fence *fence = NULL;
 
-	if (likely(!sched_job->s_fence->finished.error))
+	if (likely(!sched_job->s_fence->finished.error && !submit->hung))
 		fence = etnaviv_gpu_submit(submit);
 	else
 		dev_dbg(submit->gpu->dev, "skipping bad job\n");
@@ -112,7 +112,20 @@ static void etnaviv_sched_timedout_job(struct drm_sched_job *sched_job)
 
 	/* block scheduler */
 	kthread_park(gpu->sched.thread);
-	drm_sched_hw_job_reset(&gpu->sched, sched_job);
+	/*
+	 * LT02: no karma (NULL). With karma the scheduler cancels the hung job
+	 * and every later job of the same DRM file, and in an app all GL
+	 * contexts (HWUI, WebView compositor, WebGL) share one file. Only the
+	 * hung submit is dropped instead, and userspace is told which one it
+	 * was, so only its GL context reports a guilty reset.
+	 */
+	drm_sched_hw_job_reset(&gpu->sched, NULL);
+	submit->hung = true;
+	WRITE_ONCE(gpu->hang_fence_id, submit->out_fence_id);
+	smp_wmb();
+	atomic_inc(&gpu->reset_count);
+	dev_err(gpu->dev, "hung submit: fence %d, reset %d\n",
+		submit->out_fence_id, atomic_read(&gpu->reset_count));
 
 	/* get the GPU back into the init state */
 	etnaviv_core_dump(gpu);

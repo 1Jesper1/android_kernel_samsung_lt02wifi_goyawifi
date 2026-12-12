@@ -148,6 +148,14 @@ int etnaviv_gpu_get_param(struct etnaviv_gpu *gpu, u32 param, u64 *value)
 		*value = gpu->identity.varyings_count;
 		break;
 
+	case ETNAVIV_PARAM_LT02_RESET_COUNT:
+		*value = atomic_read(&gpu->reset_count);
+		break;
+
+	case ETNAVIV_PARAM_LT02_HANG_FENCE:
+		*value = READ_ONCE(gpu->hang_fence_id);
+		break;
+
 	default:
 		DBG("%s: invalid param: %u", dev_name(gpu->dev), param);
 		return -EINVAL;
