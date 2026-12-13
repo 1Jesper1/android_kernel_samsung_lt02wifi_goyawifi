@@ -113,6 +113,25 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 		goto err1;
 	}
 
+	/*
+	 * The heaps zero their pages through the cached kernel mapping (and
+	 * pages may carry dirty lines from an earlier user). Clean them before
+	 * an uncached buffer is handed out, or those lines are written back
+	 * later over data written through the write-combined mapping.
+	 */
+	if (!(flags & ION_FLAG_CACHED)) {
+		struct scatterlist *sg;
+		int i;
+
+		for_each_sg(buffer->sg_table->sgl, sg,
+			    buffer->sg_table->nents, i)
+			sg_dma_address(sg) = sg_phys(sg);
+		dma_sync_sg_for_device(dev->dev.this_device,
+				       buffer->sg_table->sgl,
+				       buffer->sg_table->nents,
+				       DMA_BIDIRECTIONAL);
+	}
+
 	INIT_LIST_HEAD(&buffer->attachments);
 	mutex_init(&buffer->lock);
 	mutex_lock(&dev->buffer_lock);
