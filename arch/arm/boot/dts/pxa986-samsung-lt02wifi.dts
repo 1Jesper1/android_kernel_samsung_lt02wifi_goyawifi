@@ -864,7 +864,8 @@
 	no-sd;
 	no-sdio;
 	no-1-8-v;
-	max-frequency = <26000000>;
+	cap-mmc-highspeed;
+	max-frequency = <52000000>;
 	assigned-clocks = <&soc_clocks PXA988_CLK_SDH2>;
 	assigned-clock-rates = <52000000>;
 	mrvl,clk-delay-cycles = <15>;
