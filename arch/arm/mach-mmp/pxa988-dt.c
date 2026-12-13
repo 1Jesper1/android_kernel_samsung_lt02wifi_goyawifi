@@ -53,6 +53,33 @@ static void __init pxa988_dt_init_irq(void)
 	irqchip_init();
 }
 
+/*
+ * There is no modem support, and the CP memory belongs to Linux. Hold the CP
+ * and MSA in reset in case the bootloader started them (3G SM-T211/T111).
+ */
+static void __init pxa988_hold_cp(void)
+{
+	void __iomem *mpmu = ioremap(0xd4050000, 0x2000);
+	u32 aprr, cprr;
+
+	if (!mpmu) {
+		pr_err("pxa988: cannot map MPMU, CP not held in reset\n");
+		return;
+	}
+
+	aprr = readl_relaxed(mpmu + 0x1020); /* MPMU_APRR */
+	cprr = readl_relaxed(mpmu + 0x0020); /* MPMU_CPRR */
+	writel_relaxed(aprr | BIT(0), mpmu + 0x1020); /* CPR */
+	readl_relaxed(mpmu + 0x1020);
+	udelay(10);
+	writel_relaxed(cprr | BIT(2) | BIT(3), mpmu + 0x0020); /* DSPR | BBR */
+	readl_relaxed(mpmu + 0x0020);
+	iounmap(mpmu);
+
+	pr_info("pxa988: CP held in reset (boot APRR %#x, CPRR %#x)\n",
+		aprr, cprr);
+}
+
 static void __init pxa988_dt_init_time(void)
 {
 	/*
@@ -66,6 +93,7 @@ static void __init pxa988_dt_init_time(void)
 	of_clk_init(NULL);
 	mmp_dt_init_timer();
 	timer_probe();
+	pxa988_hold_cp();
 }
 
 static void pxa988_restart(enum reboot_mode mode, const char *cmd)
