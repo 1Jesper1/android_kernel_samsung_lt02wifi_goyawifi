@@ -592,9 +592,10 @@
 	no-sdio;
 	no-1-8-v;
 	cap-mmc-highspeed;
+	mmc-ddr-3_3v;
 	max-frequency = <52000000>;
 	assigned-clocks = <&soc_clocks PXA988_CLK_SDH2>;
-	assigned-clock-rates = <52000000>;
+	assigned-clock-rates = <104000000>;
 	mrvl,clk-delay-cycles = <15>;
 	status = "okay";
 };
