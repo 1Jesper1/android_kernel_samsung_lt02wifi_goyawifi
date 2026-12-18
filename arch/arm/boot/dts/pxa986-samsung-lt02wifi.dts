@@ -302,6 +302,8 @@
 			st,alarm-capacity-percent = <1>;
 			st,alarm-voltage-microvolt = <3400000>;
 			st,adaptive;
+			/* load peak the pack must survive; 0 or absent = plain SOC */
+			st,peak-current-microamp = <1000000>;
 			/* 60, 40, 25, 10, 0, -10, -20 C */
 			st,capacity-derating = <0 0 0 10 20 50 80>;
 			/* chip ID 0x14 (cut 2.x) */

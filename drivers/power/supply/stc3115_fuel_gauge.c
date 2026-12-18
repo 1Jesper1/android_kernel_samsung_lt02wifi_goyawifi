@@ -156,6 +156,8 @@ struct stc3115 {
 	int alarm_mv;
 	int relax_ma;
 	int app_min_mv;
+	int peak_ma;			/* load peak the pack must survive, 0 = off */
+	int last_capacity;		/* last value logged */
 	bool vmode;
 	bool adaptive;
 	int cap_derating[STC3115_NTEMP];	/* 0.1 % */
@@ -207,6 +209,7 @@ struct stc3115 {
 	int rep_temp;			/* 0.1 C */
 };
 
+static int stc3115_capacity(struct stc3115 *gg);
 static int stc3115_read16(struct stc3115 *gg, unsigned int reg, int *val)
 {
 	u8 buf[2];
@@ -817,6 +820,13 @@ static int stc3115_update(struct stc3115 *gg)
 
 	gg->valid = true;
 
+	if (gg->peak_ma > 0 && stc3115_capacity(gg) != gg->last_capacity) {
+		gg->last_capacity = stc3115_capacity(gg);
+		dev_info(gg->dev, "capacity %d%% (chip %d.%d%%, %d mV, %d mA)\n",
+			 gg->last_capacity, gg->rep_soc / 10, gg->rep_soc % 10,
+			 gg->rep_voltage_mv, gg->rep_current_ma);
+	}
+
 	stc3115_ram_put16(gg, STC3115_RAM_HRSOC, gg->hrsoc);
 	/*
 	 * Save the gauge's own SOC: it is written back into the gauge on the
@@ -827,9 +837,50 @@ static int stc3115_update(struct stc3115 *gg)
 	return stc3115_ram_write(gg);
 }
 
+/* typical Li-ion open-circuit voltage (mV) -> SOC (0.1 %) */
+static const int stc3115_ocv_mv[] = { 3300, 3500, 3600, 3700, 3750, 3800, 3900, 4000, 4100, 4200 };
+static const int stc3115_ocv_soc[] = { 0, 80, 150, 300, 400, 500, 620, 750, 880, 1000 };
+
+static int stc3115_ocv_to_soc(int mv)
+{
+	int i, n = ARRAY_SIZE(stc3115_ocv_mv);
+
+	if (mv <= stc3115_ocv_mv[0])
+		return 0;
+	for (i = 1; i < n; i++)
+		if (mv < stc3115_ocv_mv[i])
+			return stc3115_ocv_soc[i - 1] +
+			       (stc3115_ocv_soc[i] - stc3115_ocv_soc[i - 1]) *
+			       (mv - stc3115_ocv_mv[i - 1]) /
+			       (stc3115_ocv_mv[i] - stc3115_ocv_mv[i - 1]);
+	return STC3115_MAX_SOC;
+}
+
+/*
+ * Rescale the reported SOC so that 0 % is where the pack can no longer carry a
+ * load peak: UVLO + peak_ma * R. R is fixed: a value learned from the boot load
+ * pushed the reading to 0 % and shut the tablet down.
+ */
+#define STC3115_PACK_R_MOHM	300
+
+static int stc3115_usable_soc(struct stc3115 *gg, int soc)
+{
+	int empty_mv, floor;
+
+	if (gg->peak_ma <= 0 || gg->vmode)
+		return soc;
+
+	empty_mv = clamp(gg->app_min_mv + gg->peak_ma * STC3115_PACK_R_MOHM / 1000,
+			 3500, 3650);
+	floor = stc3115_ocv_to_soc(empty_mv);
+	/* at least 1 % until the chip itself reads empty */
+	return max((soc - floor) * STC3115_MAX_SOC / (STC3115_MAX_SOC - floor),
+		   min(soc, 10));
+}
+
 static int stc3115_capacity(struct stc3115 *gg)
 {
-	return min((gg->rep_soc + 5) / 10, 100);
+	return min((stc3115_usable_soc(gg, gg->rep_soc) + 5) / 10, 100);
 }
 
 static int stc3115_get_status(struct stc3115 *gg)
@@ -1079,6 +1130,8 @@ static int stc3115_parse_dt(struct stc3115 *gg)
 		if (info.voltage_min_design_uv > 0)
 			gg->voltage_min_design_uv = info.voltage_min_design_uv;
 	}
+	if (!of_property_read_u32(np, "st,peak-current-microamp", &val))
+		gg->peak_ma = val / 1000;
 	gg->cnom_mah = gg->charge_full_design_uah / 1000;
 	gg->app_min_mv = gg->voltage_min_design_uv > 0 ?
 			 gg->voltage_min_design_uv / 1000 :
