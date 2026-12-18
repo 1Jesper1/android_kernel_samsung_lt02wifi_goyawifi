@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/regulator/consumer.h>
@@ -25,6 +26,8 @@ struct lt02_sirf {
 	struct gpio_desc *reset;	/* raw level, high = running */
 	struct gpio_desc *onoff;
 	struct regulator *vgps;
+	struct pinctrl *pinctrl;	/* optional: GPS clock out (SM-T110) */
+	struct pinctrl_state *eclk_on, *eclk_off;
 	struct mutex lock;
 	bool powered;
 	char status[SIRF_STATUS_LEN];
@@ -36,6 +39,9 @@ static int lt02_sirf_power(struct lt02_sirf *s, bool on)
 
 	gpiod_set_value_cansleep(s->reset, 0);
 	gpiod_set_value_cansleep(s->onoff, 0);
+	/* SM-T110: the chip needs the reference clock out on GPIO89 while it runs; the T210 blob never asks for "eclk" */
+	if (s->eclk_on && s->eclk_off)
+		pinctrl_select_state(s->pinctrl, on ? s->eclk_on : s->eclk_off);
 
 	if (!on) {
 		if (s->powered)
@@ -80,6 +86,10 @@ static ssize_t lt02_sirf_write(struct file *file, const char __user *buf,
 		gpiod_set_value_cansleep(s->reset, !!val);
 	} else if (sscanf(msg, "sirfon %d", &val) == 1) {
 		gpiod_set_value_cansleep(s->onoff, !!val);
+	} else if (sscanf(msg, "eclk %d", &val) == 1) {
+		/* only boards with a GPS clock pin define the "eclk" state */
+		if (s->eclk_on && s->eclk_off)
+			ret = pinctrl_select_state(s->pinctrl, val ? s->eclk_on : s->eclk_off);
 	} else {
 		ret = -EINVAL;
 	}
@@ -133,6 +143,14 @@ static int lt02_sirf_probe(struct platform_device *pdev)
 	s->onoff = devm_gpiod_get(dev, "onoff", GPIOD_OUT_LOW);
 	if (IS_ERR(s->onoff))
 		return PTR_ERR(s->onoff);
+
+	s->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(s->pinctrl)) {
+		s->eclk_on = pinctrl_lookup_state(s->pinctrl, "eclk");
+		s->eclk_off = pinctrl_lookup_state(s->pinctrl, PINCTRL_STATE_DEFAULT);
+		if (IS_ERR(s->eclk_on) || IS_ERR(s->eclk_off))
+			s->eclk_on = s->eclk_off = NULL;
+	}
 
 	platform_set_drvdata(pdev, s);
 	if (!proc_create_data("driver/sirf", 0660, NULL, &lt02_sirf_fops, s))

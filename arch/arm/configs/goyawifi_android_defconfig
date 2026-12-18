@@ -568,7 +568,7 @@ CONFIG_VT=y
 CONFIG_VT_CONSOLE=y
 # CONFIG_DEBUG_PREEMPT is not set
 CONFIG_LOGO=y
-# CONFIG_LT02_SIRF_GPS is not set
+CONFIG_LT02_SIRF_GPS=y
 
 # Android 13 (LineageOS 20.0): kernel/configs/r/android-4.19/android-base.config
 CONFIG_ANDROID_BINDERFS=y

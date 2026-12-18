@@ -16,6 +16,27 @@
 		pinctrl-single,drive-strength = <DS_MEDIUM DS_MASK>;
 	};
 
+	/* SM-T110 stock board-goya.c: AP_AGPS_RESETn GPIO5, AP_AGPS_ONOFF GPIO52 */
+	gps_ctrl_pins: gps-ctrl-pins {
+		pinctrl-single,pins = <
+			GPIO5 AF0	/* AP_AGPS_RESETn */
+			GPIO52 AF0	/* AP_AGPS_ONOFF */
+		>;
+	};
+
+	/* GPIO89: GPS reference clock out (AF5) while the chip runs, plain GPIO low otherwise */
+	gps_eclk_pins: gps-eclk-pins {
+		pinctrl-single,pins = <
+			GPIO89 AF5	/* GPS_CLK */
+		>;
+	};
+
+	gps_eclk_off_pins: gps-eclk-off-pins {
+		pinctrl-single,pins = <
+			GPIO89 AF0	/* AP_AGPS_CLK_DIS */
+		>;
+	};
+
 	uart2_pins: uart2-pins {
 		pinctrl-single,pins = <
 			GPIO45 AF1	/* UART2_RXD */

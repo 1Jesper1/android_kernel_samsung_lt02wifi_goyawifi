@@ -313,6 +313,19 @@
 	status = "okay";
 };
 
+/* CSR SiRF GPS on uart2; the HAL switches it via /proc/driver/sirf (SM-T110 stock board-goya.c) */
+/ {
+	gps {
+		compatible = "samsung,lt02wifi-sirf";
+		reset-gpios = <&gpio 5 GPIO_ACTIVE_HIGH>;
+		onoff-gpios = <&gpio 52 GPIO_ACTIVE_HIGH>;
+		vgps-supply = <&ldo13>;	/* v_gps_1v8 */
+		pinctrl-names = "default", "eclk";
+		pinctrl-0 = <&gps_ctrl_pins &gps_eclk_off_pins>;
+		pinctrl-1 = <&gps_ctrl_pins &gps_eclk_pins>;
+	};
+};
+
 /* GPS UART (UART2 -> ttyS1) */
 &uart2 {
 	pinctrl-names = "default";
